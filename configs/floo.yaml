@@ -1,0 +1,42 @@
+# Floo (https://getfloo.com) is a remote MCP server that lets agents build
+# and run production web apps: hosting, Postgres, auth, scheduled jobs and
+# storage, managed through MCP. Docs: https://getfloo.com/docs/guides/mcp
+#
+# Usage:
+#   1. Set your Floo API key in the gateway environment: export FLOO_KEY="..."
+#      (Floo also supports OAuth; see the docs link above.)
+#   2. Paste this file into "Add MCP Server" in the Unla web interface, or
+#      load it as a gateway config, and save.
+#   3. Connect your MCP client to http://localhost:5235/mcp/floo/mcp
+name: "floo"
+tenant: "default"
+
+routers:
+  - server: "floo"
+    prefix: "/gateway/floo"
+    cors:
+      allowOrigins:
+        - "*"
+      allowMethods:
+        - "GET"
+        - "POST"
+        - "OPTIONS"
+      allowHeaders:
+        - "Content-Type"
+        - "Authorization"
+        - "Mcp-Session-Id"
+        - "MCP-Protocol-Version"
+        - "Mcp-Method"
+        - "Mcp-Name"
+      exposeHeaders:
+        - "Mcp-Session-Id"
+        - "MCP-Protocol-Version"
+      allowCredentials: true
+
+mcpServers:
+  - type: "streamable-http"
+    name: "floo"
+    url: "https://api.getfloo.com/mcp"
+    headers:
+      Authorization: 'Bearer {{ env "FLOO_KEY" }}'
+    policy: "onDemand"
