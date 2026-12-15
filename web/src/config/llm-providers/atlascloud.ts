@@ -1,6 +1,6 @@
 import { ModelProviderCard } from '@/types/llm';
 
-// ref https://www.atlascloud.ai/
+// ref https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=Unla
 const AtlasCloud: ModelProviderCard = {
   chatModels: [
     {
@@ -82,7 +82,7 @@ const AtlasCloud: ModelProviderCard = {
     'Atlas Cloud 是一个 OpenAI 兼容的统一网关，通过单一 API 接入 100+ 大语言模型，涵盖 OpenAI、Anthropic、DeepSeek、Qwen、Z.AI、Moonshot、MiniMax 等厂商，模型 ID 采用 `vendor/model` 格式。',
   id: 'atlascloud',
   modelList: { showModelFetcher: true },
-  modelsUrl: 'https://www.atlascloud.ai/models',
+  modelsUrl: 'https://www.atlascloud.ai/models?utm_source=github&utm_medium=link&utm_campaign=Unla',
   name: 'Atlas Cloud',
   proxyUrl: {
     placeholder: 'https://api.atlascloud.ai/v1',
@@ -94,7 +94,7 @@ const AtlasCloud: ModelProviderCard = {
     sdkType: 'openai',
     showModelFetcher: true,
   },
-  url: 'https://www.atlascloud.ai/',
+  url: 'https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=Unla',
 };
 
 export default AtlasCloud;
