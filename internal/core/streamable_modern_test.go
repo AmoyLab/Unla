@@ -188,3 +188,31 @@ func TestLegacyStreamableStatefulMethodsWithoutSessionAreMethodNotAllowed(t *tes
 		})
 	}
 }
+
+func TestModernStreamablePromptsGetUnknownPromptOnHTTPBackend(t *testing.T) {
+	body := `{"jsonrpc":"2.0","id":1,"method":"prompts/get","params":{` + modernParams(`"name":"missing"`) + `}}`
+	c, w := newStreamablePostContext(body)
+	setModernHeaders(c, mcp.PromptsGet, "missing")
+
+	st, err := state.BuildStateFromConfig(context.Background(), []*config.MCPConfig{{
+		Name:   "cfg",
+		Tenant: "default",
+		Routers: []config.RouterConfig{{
+			Server: "svc",
+			Prefix: "/gateway/test",
+		}},
+		Servers: []config.ServerConfig{{
+			Name: "svc",
+		}},
+	}}, nil, zap.NewNop())
+	require.NoError(t, err)
+
+	s := &Server{logger: zap.NewNop(), state: st}
+	require.NotPanics(t, func() { s.handlePost(c) })
+
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	var resp mcp.JSONRPCErrorSchema
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, mcp.ErrorCodeMethodNotFound, resp.Error.Code)
+	assert.Equal(t, "Prompt not found", resp.Error.Message)
+}
