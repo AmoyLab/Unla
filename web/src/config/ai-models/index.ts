@@ -21,6 +21,7 @@ import { default as infiniai } from './infiniai';
 import { default as internlm } from './internlm';
 import { default as jina } from './jina';
 import { default as lmstudio } from './lmstudio';
+import { default as martllm } from './martllm';
 import { default as minimax } from './minimax';
 import { default as mistral } from './mistral';
 import { default as moonshot } from './moonshot';
@@ -83,6 +84,7 @@ export const getModelsByProvider = (providerId: string): AllAIModelCard[] => {
     internlm,
     jina,
     lmstudio,
+    martllm,
     minimax,
     mistral,
     moonshot,
@@ -143,6 +145,7 @@ export const getAllProviderIds = (): string[] => {
     'internlm',
     'jina',
     'lmstudio',
+    'martllm',
     'minimax',
     'mistral',
     'moonshot',
@@ -226,6 +229,7 @@ export const LOBE_DEFAULT_MODEL_LIST = {
   internlm,
   jina,
   lmstudio,
+  martllm,
   minimax,
   mistral,
   moonshot,
@@ -280,6 +284,7 @@ export { default as infiniai } from './infiniai';
 export { default as internlm } from './internlm';
 export { default as jina } from './jina';
 export { default as lmstudio } from './lmstudio';
+export { default as martllm } from './martllm';
 export { default as minimax } from './minimax';
 export { default as mistral } from './mistral';
 export { default as moonshot } from './moonshot';

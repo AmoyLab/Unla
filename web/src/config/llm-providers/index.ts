@@ -21,6 +21,7 @@ import InfiniAIProvider from './infiniai';
 import InternLMProvider from './internlm';
 import JinaProvider from './jina';
 import LMStudioProvider from './lmstudio';
+import MartLLMProvider from './martllm';
 import MinimaxProvider from './minimax';
 import MistralProvider from './mistral';
 import MoonshotProvider from './moonshot';
@@ -121,6 +122,7 @@ export const DEFAULT_MODEL_PROVIDER_LIST = [
   PPIOProvider,
   HuggingFaceProvider,
   OpenRouterProvider,
+  MartLLMProvider,
   CloudflareProvider,
   GithubProvider,
   NovitaProvider,
@@ -192,6 +194,7 @@ export { default as InfiniAIProviderCard } from './infiniai';
 export { default as InternLMProviderCard } from './internlm';
 export { default as JinaProviderCard } from './jina';
 export { default as LMStudioProviderCard } from './lmstudio';
+export { default as MartLLMProviderCard } from './martllm';
 export { default as MinimaxProviderCard } from './minimax';
 export { default as MistralProviderCard } from './mistral';
 export { default as MoonshotProviderCard } from './moonshot';
