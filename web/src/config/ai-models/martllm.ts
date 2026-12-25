@@ -29,10 +29,10 @@ const martllmChatModels: AIChatModelCard[] = [
       reasoning: true,
       vision: true,
     },
-    contextWindowTokens: 1_000_000,
-    displayName: 'Claude Sonnet 5.5',
+    contextWindowTokens: 1_048_576,
+    displayName: 'DeepSeek V4.1 Flash',
     enabled: true,
-    id: 'anthropic/claude-sonnet-5.5',
+    id: 'deepseek/deepseek-v4.1-flash',
     type: 'chat',
   },
   {
