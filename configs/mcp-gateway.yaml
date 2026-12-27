@@ -118,7 +118,7 @@ auth:
     storage:
       type: "${OAUTH2_STORAGE_TYPE:memory}"  # memory, file or redis
       file:
-        path: "${OAUTH2_FILE_PATH:/data/oauth2-store.json}"
+        path: "${OAUTH2_FILE_PATH:./data/oauth2-store.json}"
       redis:
         cluster_type: "${OAUTH2_REDIS_CLUSTER_TYPE:single}"
         addr: "${OAUTH2_REDIS_ADDR:localhost:6379}"
@@ -149,11 +149,12 @@ auth:
     allowCredentials: true
 
   # GitHub approval gate: MCP authorizations require GitHub login from an
-  # allowed account (empty client_id disables the gate).
+  # allowed account. Configure a separate OAuth App with a callback at
+  # https://<gateway-host>/authorize/github/callback.
   github:
-    client_id: "${GITHUB_OAUTH_CLIENT_ID:}"
-    client_secret: "${GITHUB_OAUTH_CLIENT_SECRET:}"
-    redirect_uri: "${GITHUB_OAUTH_REDIRECT_URI:}"
+    client_id: "${GATEWAY_GITHUB_OAUTH_CLIENT_ID:}"
+    client_secret: "${GATEWAY_GITHUB_OAUTH_CLIENT_SECRET:}"
+    redirect_uri: "${GATEWAY_GITHUB_OAUTH_REDIRECT_URI:}"
     allowed_logins: "${GITHUB_OAUTH_ALLOWED_LOGINS:}"
 
 forward:

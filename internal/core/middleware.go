@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amoylab/unla/internal/auth"
 	"github.com/amoylab/unla/internal/common/config"
 	"github.com/amoylab/unla/pkg/metrics"
 	"github.com/gin-gonic/gin"
@@ -21,6 +22,9 @@ func (s *Server) loggerMiddleware() gin.HandlerFunc {
 		startTime := time.Now()
 		path := c.Request.URL.Path
 		query := c.Request.URL.RawQuery
+		if path == auth.GitHubGatewayCallbackPath || path == githubConfirmPath {
+			query = ""
+		}
 
 		// Record basic information for all requests
 		logger := s.logger.With(

@@ -14,6 +14,7 @@ type Store interface {
 	SaveAuthorizationCode(ctx context.Context, code *AuthorizationCode) error
 	GetAuthorizationCode(ctx context.Context, code string) (*AuthorizationCode, error)
 	DeleteAuthorizationCode(ctx context.Context, code string) error
+	RedeemAuthorizationCode(ctx context.Context, code string, token *Token) error
 
 	SaveToken(ctx context.Context, token *Token) error
 	GetToken(ctx context.Context, accessToken string) (*Token, error)

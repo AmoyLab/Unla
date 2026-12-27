@@ -5,22 +5,18 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
+
+	"github.com/gofrs/flock"
 
 	"github.com/amoylab/unla/internal/common/errorx"
 )
 
-// FileStorage implements the Store interface backed by a JSON file.
-// State is held in memory and atomically persisted on every mutation,
-// so OAuth clients and tokens survive gateway restarts.
+const maxFileClients = 4096
+
+// FileStorage stores OAuth state in a JSON snapshot shared by processes on the same filesystem.
 type FileStorage struct {
 	path string
-	mu   sync.Mutex
-
-	clients            map[string]*Client
-	authorizationCodes map[string]*AuthorizationCode
-	tokens             map[string]*Token
 }
 
 type fileState struct {
@@ -29,232 +25,243 @@ type fileState struct {
 	Tokens             map[string]*Token             `json:"tokens"`
 }
 
-// NewFileStorage creates a file-backed storage. An empty or missing file
-// simply starts with empty state.
 func NewFileStorage(path string) (*FileStorage, error) {
-	s := &FileStorage{
-		path:               path,
-		clients:            make(map[string]*Client),
-		authorizationCodes: make(map[string]*AuthorizationCode),
-		tokens:             make(map[string]*Token),
-	}
-	data, err := os.ReadFile(path)
+	path, err := filepath.Abs(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return s, nil
-		}
 		return nil, err
 	}
-	var state fileState
-	if err := json.Unmarshal(data, &state); err != nil {
+	s := &FileStorage{path: path}
+	if _, err := s.load(); err != nil {
 		return nil, err
-	}
-	if state.Clients != nil {
-		s.clients = state.Clients
-	}
-	if state.AuthorizationCodes != nil {
-		s.authorizationCodes = state.AuthorizationCodes
-	}
-	if state.Tokens != nil {
-		s.tokens = state.Tokens
 	}
 	return s, nil
 }
 
-// persist writes the current state to disk atomically. The caller must
-// hold s.mu. Expired entries are pruned while saving.
-func (s *FileStorage) persist() error {
+func (s *FileStorage) load() (*fileState, error) {
+	var state fileState
+	data, err := os.ReadFile(s.path)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &state); err != nil {
+			return nil, err
+		}
+	case !os.IsNotExist(err):
+		return nil, err
+	}
+	if state.Clients == nil {
+		state.Clients = make(map[string]*Client)
+	}
+	if state.AuthorizationCodes == nil {
+		state.AuthorizationCodes = make(map[string]*AuthorizationCode)
+	}
+	if state.Tokens == nil {
+		state.Tokens = make(map[string]*Token)
+	}
+	return &state, nil
+}
+
+func (s *FileStorage) update(ctx context.Context, mutate func(*fileState) error) error {
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+
+	// Lock a separate file because replacing the JSON snapshot changes its inode.
+	lock := flock.New(s.path + ".lock")
+	defer lock.Close()
+	locked, err := lock.TryLockContext(ctx, 10*time.Millisecond)
+	if err != nil {
+		return err
+	}
+	if !locked {
+		return ctx.Err()
+	}
+
+	state, err := s.load()
+	if err != nil {
+		return err
+	}
+	if err := mutate(state); err != nil {
+		return err
+	}
+
 	now := time.Now().Unix()
-	for id, ac := range s.authorizationCodes {
-		if ac.ExpiresAt < now {
-			delete(s.authorizationCodes, id)
+	for id, code := range state.AuthorizationCodes {
+		if code == nil || code.ExpiresAt <= now {
+			delete(state.AuthorizationCodes, id)
 		}
 	}
-	for id, t := range s.tokens {
-		if t.ExpiresAt < now {
-			delete(s.tokens, id)
+	for id, token := range state.Tokens {
+		if token == nil || token.ExpiresAt <= now {
+			delete(state.Tokens, id)
 		}
 	}
-	state := fileState{
-		Clients:            s.clients,
-		AuthorizationCodes: s.authorizationCodes,
-		Tokens:             s.tokens,
-	}
-	data, err := json.Marshal(state)
+	return s.persist(dir, state)
+}
+
+func (s *FileStorage) persist(dir string, state *fileState) error {
+	tmp, err := os.CreateTemp(dir, filepath.Base(s.path)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+
+	if err := json.NewEncoder(tmp).Encode(state); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), filepath.Base(s.path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpName)
+	if err := tmp.Sync(); err != nil {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, s.path); err != nil {
-		os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return os.Rename(tmp.Name(), s.path)
 }
 
-// GetClient retrieves a client by ID
-func (s *FileStorage) GetClient(ctx context.Context, clientID string) (*Client, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if client, ok := s.clients[clientID]; ok {
+func (s *FileStorage) GetClient(_ context.Context, clientID string) (*Client, error) {
+	state, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	if client := state.Clients[clientID]; client != nil {
 		return client, nil
 	}
 	return nil, errorx.ErrInvalidClient
 }
 
-// CreateClient creates a new client
 func (s *FileStorage) CreateClient(ctx context.Context, client *Client) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, exists := s.clients[client.ID]; exists {
-		return errorx.ErrClientAlreadyExists
-	}
-
-	now := time.Now().Unix()
-	client.CreatedAt = now
-	client.UpdatedAt = now
-	s.clients[client.ID] = client
-	return s.persist()
+	return s.update(ctx, func(state *fileState) error {
+		if _, exists := state.Clients[client.ID]; exists {
+			return errorx.ErrClientAlreadyExists
+		}
+		if len(state.Clients) >= maxFileClients {
+			return errorx.ErrClientRegistrationLimit
+		}
+		saved := *client
+		saved.CreatedAt = time.Now().Unix()
+		saved.UpdatedAt = saved.CreatedAt
+		state.Clients[client.ID] = &saved
+		return nil
+	})
 }
 
-// UpdateClient updates an existing client
 func (s *FileStorage) UpdateClient(ctx context.Context, client *Client) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, exists := s.clients[client.ID]; !exists {
-		return errorx.ErrInvalidClient
-	}
-
-	client.UpdatedAt = time.Now().Unix()
-	s.clients[client.ID] = client
-	return s.persist()
+	return s.update(ctx, func(state *fileState) error {
+		if _, exists := state.Clients[client.ID]; !exists {
+			return errorx.ErrInvalidClient
+		}
+		saved := *client
+		saved.UpdatedAt = time.Now().Unix()
+		state.Clients[client.ID] = &saved
+		return nil
+	})
 }
 
-// DeleteClient deletes a client
 func (s *FileStorage) DeleteClient(ctx context.Context, clientID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, exists := s.clients[clientID]; !exists {
-		return errorx.ErrInvalidClient
-	}
-
-	delete(s.clients, clientID)
-	return s.persist()
+	return s.update(ctx, func(state *fileState) error {
+		if _, exists := state.Clients[clientID]; !exists {
+			return errorx.ErrInvalidClient
+		}
+		delete(state.Clients, clientID)
+		return nil
+	})
 }
 
-// SaveAuthorizationCode saves an authorization code
 func (s *FileStorage) SaveAuthorizationCode(ctx context.Context, code *AuthorizationCode) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	code.CreatedAt = time.Now().Unix()
-	s.authorizationCodes[code.Code] = code
-	return s.persist()
+	return s.update(ctx, func(state *fileState) error {
+		saved := *code
+		saved.CreatedAt = time.Now().Unix()
+		state.AuthorizationCodes[code.Code] = &saved
+		return nil
+	})
 }
 
-// GetAuthorizationCode retrieves an authorization code
-func (s *FileStorage) GetAuthorizationCode(ctx context.Context, code string) (*AuthorizationCode, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *FileStorage) GetAuthorizationCode(_ context.Context, code string) (*AuthorizationCode, error) {
+	state, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	return state.authorizationCode(code)
+}
 
-	authCode, ok := s.authorizationCodes[code]
-	if !ok {
+func (s *fileState) authorizationCode(code string) (*AuthorizationCode, error) {
+	authCode := s.AuthorizationCodes[code]
+	if authCode == nil {
 		return nil, errorx.ErrInvalidGrant
 	}
-
-	if authCode.ExpiresAt < time.Now().Unix() {
-		delete(s.authorizationCodes, code)
-		_ = s.persist()
+	if authCode.ExpiresAt <= time.Now().Unix() {
 		return nil, errorx.ErrAuthorizationCodeExpired
 	}
-
 	return authCode, nil
 }
 
-// DeleteAuthorizationCode deletes an authorization code
 func (s *FileStorage) DeleteAuthorizationCode(ctx context.Context, code string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, exists := s.authorizationCodes[code]; !exists {
-		return errorx.ErrInvalidGrant
-	}
-
-	delete(s.authorizationCodes, code)
-	return s.persist()
+	return s.update(ctx, func(state *fileState) error {
+		if _, exists := state.AuthorizationCodes[code]; !exists {
+			return errorx.ErrInvalidGrant
+		}
+		delete(state.AuthorizationCodes, code)
+		return nil
+	})
 }
 
-// SaveToken saves a token
+func (s *FileStorage) RedeemAuthorizationCode(ctx context.Context, code string, token *Token) error {
+	return s.update(ctx, func(state *fileState) error {
+		if _, err := state.authorizationCode(code); err != nil {
+			return err
+		}
+		delete(state.AuthorizationCodes, code)
+		state.saveToken(token)
+		return nil
+	})
+}
+
 func (s *FileStorage) SaveToken(ctx context.Context, token *Token) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	token.CreatedAt = time.Now().Unix()
-	s.tokens[token.AccessToken] = token
-	return s.persist()
+	return s.update(ctx, func(state *fileState) error {
+		state.saveToken(token)
+		return nil
+	})
 }
 
-// GetToken retrieves a token
-func (s *FileStorage) GetToken(ctx context.Context, accessToken string) (*Token, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *fileState) saveToken(token *Token) {
+	saved := *token
+	saved.CreatedAt = time.Now().Unix()
+	s.Tokens[token.AccessToken] = &saved
+}
 
-	token, ok := s.tokens[accessToken]
-	if !ok {
+func (s *FileStorage) GetToken(_ context.Context, accessToken string) (*Token, error) {
+	state, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	token := state.Tokens[accessToken]
+	if token == nil {
 		return nil, errorx.ErrInvalidGrant
 	}
-
-	if token.ExpiresAt < time.Now().Unix() {
-		delete(s.tokens, accessToken)
-		_ = s.persist()
+	if token.ExpiresAt <= time.Now().Unix() {
 		return nil, errorx.ErrTokenExpired
 	}
-
 	return token, nil
 }
 
-// DeleteToken deletes a token
 func (s *FileStorage) DeleteToken(ctx context.Context, accessToken string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if _, exists := s.tokens[accessToken]; !exists {
-		return errorx.ErrInvalidGrant
-	}
-
-	delete(s.tokens, accessToken)
-	return s.persist()
+	return s.update(ctx, func(state *fileState) error {
+		if _, exists := state.Tokens[accessToken]; !exists {
+			return errorx.ErrInvalidGrant
+		}
+		delete(state.Tokens, accessToken)
+		return nil
+	})
 }
 
-// DeleteTokensByClientID deletes all tokens for a client
 func (s *FileStorage) DeleteTokensByClientID(ctx context.Context, clientID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for tokenID, token := range s.tokens {
-		if token.ClientID == clientID {
-			delete(s.tokens, tokenID)
+	return s.update(ctx, func(state *fileState) error {
+		for id, token := range state.Tokens {
+			if token != nil && token.ClientID == clientID {
+				delete(state.Tokens, id)
+			}
 		}
-	}
-	return s.persist()
+		return nil
+	})
 }

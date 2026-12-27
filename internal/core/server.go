@@ -72,6 +72,9 @@ type (
 		toolAccess         config.ToolAccessConfig
 		internalNetACL     internalNetworkAllowlist
 		internalNetEnabled bool
+
+		githubAuthorizations githubAuthorizationStore
+
 		// Pre-parsed header lists for efficient lookup
 		ignoreHeaders   []string
 		allowHeaders    []string
@@ -108,7 +111,7 @@ func NewServer(logger *zap.Logger, port int, store storage.Store, sessionStore s
 	s := &Server{
 		logger:          logger,
 		port:            port,
-		router:          gin.Default(),
+		router:          gin.New(),
 		state:           state.NewState(),
 		store:           store,
 		sessions:        sessionStore,
@@ -124,10 +127,12 @@ func NewServer(logger *zap.Logger, port int, store storage.Store, sessionStore s
 		}
 	}
 
+	s.router.Use(gin.LoggerWithConfig(gin.LoggerConfig{
+		SkipPaths: []string{auth.GitHubGatewayCallbackPath, githubConfirmPath},
+	}))
+
 	// Load HTML templates
 	s.router.LoadHTMLGlob("assets/templates/*")
-	// Serve static files
-	s.router.Static("/static", "assets/static")
 
 	// Register OTel middleware BEFORE logger middleware
 	// so that trace context is available when logger middleware runs
@@ -137,6 +142,7 @@ func NewServer(logger *zap.Logger, port int, store storage.Store, sessionStore s
 
 	s.router.Use(s.loggerMiddleware())
 	s.router.Use(s.recoveryMiddleware())
+	s.router.Static("/static", "assets/static")
 	return s, nil
 }
 
@@ -201,7 +207,8 @@ func (s *Server) RegisterRoutes(ctx context.Context) error {
 		oauthGroup.GET("/.well-known/oauth-protected-resource/*rest", s.handleOAuthProtectedResourceMetadata)
 		oauthGroup.GET("/authorize", s.handleOAuthAuthorize)
 		oauthGroup.POST("/authorize", s.handleOAuthAuthorize)
-		oauthGroup.GET("/authorize/github/callback", s.handleGitHubAuthorizeCallback)
+		oauthGroup.GET(auth.GitHubGatewayCallbackPath, s.handleGitHubAuthorizeCallback)
+		oauthGroup.POST(githubConfirmPath, s.handleGitHubAuthorizeConfirm)
 		oauthGroup.POST("/token", s.handleOAuthToken)
 		oauthGroup.POST("/register", s.handleOAuthRegister)
 		oauthGroup.POST("/revoke", s.handleOAuthRevoke)

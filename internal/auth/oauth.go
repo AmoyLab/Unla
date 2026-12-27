@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -189,8 +190,19 @@ type RegisterRequest struct {
 // Register handles client registration
 func (s *oauth) Register(ctx context.Context, r *http.Request) (*ClientRegistrationResponse, error) {
 	var req RegisterRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	body := r.Body
+	_, fileBacked := s.store.(*storage.FileStorage)
+	if fileBacked {
+		body = http.MaxBytesReader(nil, body, 16<<10)
+	}
+	decoder := json.NewDecoder(body)
+	if err := decoder.Decode(&req); err != nil {
 		return nil, errorx.ErrInvalidRequest
+	}
+	if fileBacked {
+		if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+			return nil, errorx.ErrInvalidRequest
+		}
 	}
 
 	// Validate required fields
@@ -313,12 +325,7 @@ func (s *oauth) handleAuthorizationCodeGrant(ctx context.Context, r *http.Reques
 		Scope:        authCode.Scope,
 		ExpiresAt:    time.Now().Add(time.Duration(expiresIn) * time.Second).Unix(),
 	}
-	if err := s.store.SaveToken(ctx, token); err != nil {
-		return nil, err
-	}
-
-	// Delete authorization code
-	if err := s.store.DeleteAuthorizationCode(ctx, code); err != nil {
+	if err := s.store.RedeemAuthorizationCode(ctx, code, token); err != nil {
 		return nil, err
 	}
 

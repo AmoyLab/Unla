@@ -4,177 +4,34 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/amoylab/unla/internal/auth"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
-	"go.uber.org/zap"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeGitHubOAuth struct {
-	tokenResp *auth.ExternalTokenResponse
-	tokenErr  error
-	userInfo  *auth.ExternalUserInfo
-	userErr   error
+	login string
 }
 
 func (f *fakeGitHubOAuth) GetAuthURL(state string) string {
-	return "https://github.com/login/oauth/authorize?state=" + state
+	return "https://github.com/login/oauth/authorize?state=" + url.QueryEscape(state)
 }
 
-func (f *fakeGitHubOAuth) ExchangeCode(ctx context.Context, code string) (*auth.ExternalTokenResponse, error) {
-	return f.tokenResp, f.tokenErr
+func (f *fakeGitHubOAuth) ExchangeCode(_ context.Context, _ string) (*auth.ExternalTokenResponse, error) {
+	return &auth.ExternalTokenResponse{AccessToken: "test-token"}, nil
 }
 
-func (f *fakeGitHubOAuth) GetUserInfo(ctx context.Context, accessToken string) (*auth.ExternalUserInfo, error) {
-	return f.userInfo, f.userErr
+func (f *fakeGitHubOAuth) GetUserInfo(_ context.Context, _ string) (*auth.ExternalUserInfo, error) {
+	return &auth.ExternalUserInfo{Username: f.login, Provider: "github"}, nil
 }
 
-func TestGitHubStateRoundTrip(t *testing.T) {
-	p := githubAuthorizeParams{
-		ClientID:            "client-1",
-		RedirectURI:         "http://localhost:19487/callback",
-		ResponseType:        "code",
-		Scope:               "openid profile email",
-		ClientState:         "client-state-xyz",
-		CodeChallenge:       "abc",
-		CodeChallengeMethod: "S256",
-	}
-	got, ok := decodeGitHubState(encodeGitHubState(p))
-	assert.True(t, ok)
-	assert.Equal(t, p, *got)
-
-	// invalid base64 / bad json / missing required fields
-	_, ok = decodeGitHubState("!!!not-base64!!!")
-	assert.False(t, ok)
-	_, ok = decodeGitHubState("aGVsbG8=") // "hello" -> json unmarshal fails
-	assert.False(t, ok)
-	_, ok = decodeGitHubState(encodeGitHubState(githubAuthorizeParams{ClientID: "c"}))
-	assert.False(t, ok)
-}
-
-func TestServer_handleOAuthAuthorize_GitHubGate(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	mockAuth := &mockAuthService{
-		githubGateActive:    true,
-		githubAllowedLogins: []string{"onewesong"},
-	}
-	server := &Server{
-		auth:   &gatedAuthService{mockAuthService: mockAuth, gh: &fakeGitHubOAuth{}},
-		logger: zap.NewNop(),
-	}
-
-	t.Run("GET /authorize redirects to GitHub with encoded state", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodGet, "/authorize?client_id=c1&redirect_uri=http://localhost:19487/callback&response_type=code&state=xyz", nil)
-
-		server.handleOAuthAuthorize(c)
-
-		assert.Equal(t, http.StatusFound, w.Code)
-		loc := w.Header().Get("Location")
-		assert.Contains(t, loc, "github.com/login/oauth/authorize")
-		assert.NotEmpty(t, loc)
-	})
-
-	t.Run("GET /authorize with missing params returns 400", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodGet, "/authorize?client_id=c1", nil)
-
-		server.handleOAuthAuthorize(c)
-
-		assert.Equal(t, http.StatusBadRequest, w.Code)
-	})
-
-	t.Run("POST /authorize rejected in gated mode", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodPost, "/authorize?client_id=c1&redirect_uri=http://localhost:19487/callback&response_type=code", nil)
-
-		server.handleOAuthAuthorize(c)
-
-		assert.Equal(t, http.StatusBadRequest, w.Code)
-	})
-}
-
-func TestServer_handleGitHubAuthorizeCallback(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	newServer := func(user *auth.ExternalUserInfo, userErr error) *Server {
-		mockAuth := &mockAuthService{
-			githubGateActive:    true,
-			githubAllowedLogins: []string{"onewesong"},
-		}
-		return &Server{
-			auth: &gatedAuthService{mockAuthService: mockAuth, gh: &fakeGitHubOAuth{
-				tokenResp: &auth.ExternalTokenResponse{AccessToken: "gh-token"},
-				userInfo:  user,
-				userErr:   userErr,
-			}},
-			logger: zap.NewNop(),
-		}
-	}
-
-	state := encodeGitHubState(githubAuthorizeParams{
-		ClientID:     "client-1",
-		RedirectURI:  "http://localhost:19487/callback",
-		ResponseType: "code",
-		ClientState:  "client-state-xyz",
-	})
-
-	t.Run("allowed user gets code redirect", func(t *testing.T) {
-		server := newServer(&auth.ExternalUserInfo{Username: "onewesong", Provider: "github"}, nil)
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodGet, "/authorize/github/callback?code=gh-code&state="+state, nil)
-
-		server.handleGitHubAuthorizeCallback(c)
-
-		assert.Equal(t, http.StatusFound, w.Code)
-		loc := w.Header().Get("Location")
-		assert.Contains(t, loc, "http://localhost:19487/callback")
-		assert.Contains(t, loc, "code=")
-		assert.Contains(t, loc, "state=client-state-xyz")
-	})
-
-	t.Run("non-allowed user gets 403", func(t *testing.T) {
-		server := newServer(&auth.ExternalUserInfo{Username: "someone-else", Provider: "github"}, nil)
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodGet, "/authorize/github/callback?code=gh-code&state="+state, nil)
-
-		server.handleGitHubAuthorizeCallback(c)
-
-		assert.Equal(t, http.StatusForbidden, w.Code)
-	})
-
-	t.Run("invalid state gets 400", func(t *testing.T) {
-		server := newServer(&auth.ExternalUserInfo{Username: "onewesong", Provider: "github"}, nil)
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodGet, "/authorize/github/callback?code=gh-code&state=bad", nil)
-
-		server.handleGitHubAuthorizeCallback(c)
-
-		assert.Equal(t, http.StatusBadRequest, w.Code)
-	})
-
-	t.Run("gate disabled gets 404", func(t *testing.T) {
-		server := &Server{auth: &mockAuthService{}, logger: zap.NewNop()}
-		w := httptest.NewRecorder()
-		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodGet, "/authorize/github/callback?code=gh-code&state="+state, nil)
-
-		server.handleGitHubAuthorizeCallback(c)
-
-		assert.Equal(t, http.StatusNotFound, w.Code)
-	})
-}
-
-// gatedAuthService wraps mockAuthService to return a GitHub provider.
 type gatedAuthService struct {
 	*mockAuthService
 	gh auth.ExternalOAuth
@@ -182,4 +39,127 @@ type gatedAuthService struct {
 
 func (g *gatedAuthService) GetGitHubOAuth() auth.ExternalOAuth {
 	return g.gh
+}
+
+func TestGitHubGatewayApproval(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	params := url.Values{
+		"client_id":             {"test-client"},
+		"redirect_uri":          {"http://localhost:19487/callback?keep=1"},
+		"response_type":         {"code"},
+		"scope":                 {"openid profile email"},
+		"state":                 {"client-state"},
+		"code_challenge":        {"test-challenge"},
+		"code_challenge_method": {"S256"},
+	}
+	authorizeURL := "/authorize?" + params.Encode()
+
+	for _, tc := range []struct {
+		name, login string
+		wantStatus  int
+	}{
+		{"allowed", "Allowed-Login", http.StatusOK},
+		{"denied", "other-login", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			mockAuth := &mockAuthService{
+				githubGateActive:    true,
+				githubAllowedLogins: []string{"allowed-login"},
+				authorize: func(_ context.Context, r *http.Request) (*auth.AuthorizationResponse, error) {
+					calls++
+					assert.Equal(t, params, r.URL.Query())
+					return &auth.AuthorizationResponse{Code: "gateway-test-code", State: r.URL.Query().Get("state")}, nil
+				},
+			}
+			server := &Server{auth: &gatedAuthService{mockAuthService: mockAuth, gh: &fakeGitHubOAuth{login: tc.login}}}
+			router := gin.New()
+			router.LoadHTMLFiles("../../assets/templates/authorize.html")
+			router.GET("/authorize", server.handleOAuthAuthorize)
+			router.POST("/authorize", server.handleOAuthAuthorize)
+			router.GET(auth.GitHubGatewayCallbackPath, server.handleGitHubAuthorizeCallback)
+			router.POST(githubConfirmPath, server.handleGitHubAuthorizeConfirm)
+
+			send := func(method, target string, body url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, "https://gateway.example"+target, strings.NewReader(body.Encode()))
+				if body != nil {
+					r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				}
+				if cookie != nil {
+					r.AddCookie(cookie)
+				}
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, r)
+				return w
+			}
+
+			require.Equal(t, http.StatusBadRequest, send(http.MethodGet, "/authorize", nil, nil).Code)
+			require.Equal(t, http.StatusBadRequest, send(http.MethodPost, "/authorize", params, nil).Code)
+
+			start := send(http.MethodGet, authorizeURL, nil, nil)
+			require.Equal(t, http.StatusFound, start.Code)
+			location, err := url.Parse(start.Header().Get("Location"))
+			require.NoError(t, err)
+			assert.Equal(t, "github.com", location.Hostname())
+			state := location.Query().Get("state")
+			require.NotEmpty(t, state)
+			assert.Equal(t, params, server.githubAuthorizations.pending[state].params)
+			cookies := start.Result().Cookies()
+			require.Len(t, cookies, 1)
+			assert.True(t, cookies[0].HttpOnly && cookies[0].Secure)
+			assert.Equal(t, http.SameSiteLaxMode, cookies[0].SameSite)
+
+			secondStart := send(http.MethodGet, authorizeURL, nil, nil)
+			require.Equal(t, http.StatusFound, secondStart.Code)
+			otherCookies := secondStart.Result().Cookies()
+			require.Len(t, otherCookies, 1)
+			assert.NotEqual(t, cookies[0].Name, otherCookies[0].Name)
+
+			callbackURL := auth.GitHubGatewayCallbackPath + "?" + url.Values{
+				"code": {"provider-test-code"}, "state": {state},
+			}.Encode()
+			require.Equal(t, http.StatusBadRequest, send(http.MethodGet, callbackURL, nil, nil).Code)
+			require.Equal(t, http.StatusBadRequest, send(http.MethodGet, callbackURL, nil, otherCookies[0]).Code)
+			callback := send(http.MethodGet, callbackURL, nil, cookies[0])
+			require.Equal(t, tc.wantStatus, callback.Code)
+			require.Zero(t, calls)
+			require.Equal(t, http.StatusBadRequest, send(http.MethodGet, callbackURL, nil, cookies[0]).Code)
+			if tc.wantStatus != http.StatusOK {
+				return
+			}
+
+			input := regexp.MustCompile(`name="state" value="([^"]+)"`).FindStringSubmatch(callback.Body.String())
+			require.Len(t, input, 2)
+			assert.Contains(t, callback.Body.String(), tc.login)
+			approvalCookies := callback.Result().Cookies()
+			require.Len(t, approvalCookies, 2)
+			assert.Equal(t, cookies[0].Name, approvalCookies[0].Name)
+			assert.Equal(t, -1, approvalCookies[0].MaxAge)
+			assert.Equal(t, githubBrowserCookiePrefix+input[1], approvalCookies[1].Name)
+			form := url.Values{"state": {input[1]}}
+			require.Equal(t, http.StatusBadRequest, send(http.MethodPost, githubConfirmPath, form, cookies[0]).Code)
+			approval := send(http.MethodPost, githubConfirmPath, form, approvalCookies[1])
+			require.Equal(t, http.StatusSeeOther, approval.Code)
+			redirect, err := url.Parse(approval.Header().Get("Location"))
+			require.NoError(t, err)
+			assert.Equal(t, "localhost:19487", redirect.Host)
+			assert.Equal(t, "gateway-test-code", redirect.Query().Get("code"))
+			assert.Equal(t, "client-state", redirect.Query().Get("state"))
+			assert.Equal(t, "1", redirect.Query().Get("keep"))
+			assert.Equal(t, http.StatusBadRequest, send(http.MethodPost, githubConfirmPath, form, approvalCookies[1]).Code)
+			assert.Equal(t, 1, calls)
+		})
+	}
+}
+
+func TestGitHubApprovalExpiration(t *testing.T) {
+	var store githubAuthorizationStore
+	id := store.issue(githubAuthorization{browser: "test-browser"})
+	flow := store.pending[id]
+	flow.expiresAt = time.Now().Add(-time.Second)
+	store.pending[id] = flow
+	_, ok := store.consume(id, flow.browser, false)
+	assert.False(t, ok)
+	store.issue(githubAuthorization{browser: flow.browser})
+	assert.NotContains(t, store.pending, id)
 }

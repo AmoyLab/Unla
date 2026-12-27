@@ -62,6 +62,12 @@ var (
 		HTTPStatus: http.StatusBadRequest,
 	}
 
+	ErrClientRegistrationLimit = &OAuth2Error{
+		ErrorType:  "temporarily_unavailable",
+		ErrorCode:  "client_registration_limit",
+		HTTPStatus: http.StatusServiceUnavailable,
+	}
+
 	ErrAuthorizationCodeExpired = &OAuth2Error{
 		ErrorType:  "invalid_grant",
 		ErrorCode:  "code_expired",

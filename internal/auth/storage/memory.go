@@ -128,6 +128,24 @@ func (s *MemoryStorage) DeleteAuthorizationCode(ctx context.Context, code string
 	return nil
 }
 
+func (s *MemoryStorage) RedeemAuthorizationCode(_ context.Context, code string, token *Token) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	authCode, exists := s.authorizationCodes[code]
+	if !exists {
+		return errorx.ErrInvalidGrant
+	}
+	if authCode.ExpiresAt <= time.Now().Unix() {
+		delete(s.authorizationCodes, code)
+		return errorx.ErrAuthorizationCodeExpired
+	}
+	delete(s.authorizationCodes, code)
+	token.CreatedAt = time.Now().Unix()
+	s.tokens[token.AccessToken] = token
+	return nil
+}
+
 // SaveToken saves a token
 func (s *MemoryStorage) SaveToken(ctx context.Context, token *Token) error {
 	s.mu.Lock()

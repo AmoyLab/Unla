@@ -2,8 +2,10 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -66,12 +68,14 @@ func TestFileStorageUpdateDeleteClient(t *testing.T) {
 	assert.Equal(t, "new", got.Secret)
 
 	require.NoError(t, s2.DeleteClient(ctx, "c1"))
-	_, err = s2.GetClient(ctx, "c1")
+	reloaded, err := NewFileStorage(path)
+	require.NoError(t, err)
+	_, err = reloaded.GetClient(ctx, "c1")
 	assert.ErrorIs(t, err, errorx.ErrInvalidClient)
 }
 
 func TestFileStorageAuthorizationCodes(t *testing.T) {
-	s, _ := newTestFileStorage(t)
+	s, path := newTestFileStorage(t)
 	ctx := context.Background()
 
 	code := &AuthorizationCode{Code: "ac1", ClientID: "c1", ExpiresAt: time.Now().Add(time.Hour).Unix()}
@@ -80,13 +84,17 @@ func TestFileStorageAuthorizationCodes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ac1", got.Code)
 	require.NoError(t, s.DeleteAuthorizationCode(ctx, "ac1"))
-	_, err = s.GetAuthorizationCode(ctx, "ac1")
+	reloaded, err := NewFileStorage(path)
+	require.NoError(t, err)
+	_, err = reloaded.GetAuthorizationCode(ctx, "ac1")
 	assert.ErrorIs(t, err, errorx.ErrInvalidGrant)
 
 	// expired code is pruned at save time, so it reads back as missing
 	exp := &AuthorizationCode{Code: "ac2", ClientID: "c1", ExpiresAt: time.Now().Add(-time.Hour).Unix()}
 	require.NoError(t, s.SaveAuthorizationCode(ctx, exp))
-	_, err = s.GetAuthorizationCode(ctx, "ac2")
+	reloaded, err = NewFileStorage(path)
+	require.NoError(t, err)
+	_, err = reloaded.GetAuthorizationCode(ctx, "ac2")
 	assert.ErrorIs(t, err, errorx.ErrInvalidGrant)
 }
 
@@ -110,7 +118,9 @@ func TestFileStorageTokensSurviveRestart(t *testing.T) {
 	assert.ErrorIs(t, err, errorx.ErrInvalidGrant)
 
 	require.NoError(t, s.DeleteTokensByClientID(ctx, "c1"))
-	_, err = s.GetToken(ctx, "at1")
+	reloaded, err := NewFileStorage(path)
+	require.NoError(t, err)
+	_, err = reloaded.GetToken(ctx, "at1")
 	assert.ErrorIs(t, err, errorx.ErrInvalidGrant)
 }
 
@@ -118,10 +128,18 @@ func TestFileStoragePrunesExpiredOnPersist(t *testing.T) {
 	s, path := newTestFileStorage(t)
 	ctx := context.Background()
 
-	tok := &Token{AccessToken: "expired", ClientID: "c1", ExpiresAt: time.Now().Add(-time.Minute).Unix()}
-	require.NoError(t, s.SaveToken(ctx, tok))
+	state := fileState{
+		Tokens: map[string]*Token{
+			"expired": {AccessToken: "expired", ClientID: "c1", ExpiresAt: time.Now().Add(-time.Minute).Unix()},
+		},
+	}
+	dir := filepath.Dir(path)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	data, err := json.Marshal(state)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
 
-	// valid token saved later should trigger prune of the expired one
+	// A new mutation prunes a token already present in the persisted snapshot.
 	fresh := &Token{AccessToken: "fresh", ClientID: "c1", ExpiresAt: time.Now().Add(time.Hour).Unix()}
 	require.NoError(t, s.SaveToken(ctx, fresh))
 
@@ -132,4 +150,95 @@ func TestFileStoragePrunesExpiredOnPersist(t *testing.T) {
 	got, err := s2.GetToken(ctx, "fresh")
 	require.NoError(t, err)
 	assert.Equal(t, "fresh", got.AccessToken)
+}
+
+func TestFileStorageFailedWriteDoesNotCommitClient(t *testing.T) {
+	s, path := newTestFileStorage(t)
+	ctx := context.Background()
+	err := s.update(ctx, func(state *fileState) error {
+		state.Clients["failed"] = &Client{ID: "failed"}
+		// A directory at the destination makes the final rename fail.
+		require.NoError(t, os.Mkdir(path, 0o700))
+		return nil
+	})
+	var renameError *os.LinkError
+	require.ErrorAs(t, err, &renameError)
+	require.Equal(t, "rename", renameError.Op)
+	require.NoError(t, os.Remove(path))
+	_, err = s.GetClient(ctx, "failed")
+	require.ErrorIs(t, err, errorx.ErrInvalidClient)
+	require.NoError(t, s.CreateClient(ctx, &Client{ID: "kept"}))
+	reloaded, err := NewFileStorage(path)
+	require.NoError(t, err)
+	_, err = reloaded.GetClient(ctx, "failed")
+	require.ErrorIs(t, err, errorx.ErrInvalidClient)
+}
+
+func TestFileStorageInstancesShareUpdates(t *testing.T) {
+	s, path := newTestFileStorage(t)
+	other, err := NewFileStorage(path)
+	require.NoError(t, err)
+	ctx := context.Background()
+	results := make(chan error, 2)
+	go func() { results <- s.CreateClient(ctx, &Client{ID: "first"}) }()
+	go func() { results <- other.CreateClient(ctx, &Client{ID: "second"}) }()
+	require.NoError(t, <-results)
+	require.NoError(t, <-results)
+	reloaded, err := NewFileStorage(path)
+	require.NoError(t, err)
+	for _, id := range []string{"first", "second"} {
+		_, err := reloaded.GetClient(ctx, id)
+		require.NoError(t, err, "missing client %s", id)
+	}
+}
+
+func TestFileStorageRegistrationLimit(t *testing.T) {
+	s, path := newTestFileStorage(t)
+	ctx := context.Background()
+	require.NoError(t, s.update(ctx, func(state *fileState) error {
+		for i := range maxFileClients {
+			id := strconv.Itoa(i)
+			state.Clients[id] = &Client{ID: id}
+		}
+		return nil
+	}))
+	require.ErrorIs(t, s.CreateClient(ctx, &Client{ID: "extra"}), errorx.ErrClientRegistrationLimit)
+	require.NoError(t, s.DeleteClient(ctx, "0"))
+	require.NoError(t, s.CreateClient(ctx, &Client{ID: "extra"}))
+	reloaded, err := NewFileStorage(path)
+	require.NoError(t, err)
+	_, err = reloaded.GetClient(ctx, "extra")
+	require.NoError(t, err)
+}
+
+func TestFileStorageRedeemAuthorizationCode(t *testing.T) {
+	s, path := newTestFileStorage(t)
+	other, err := NewFileStorage(path)
+	require.NoError(t, err)
+	ctx := context.Background()
+	expires := time.Now().Add(time.Hour).Unix()
+	require.NoError(t, s.SaveAuthorizationCode(ctx, &AuthorizationCode{Code: "code", ExpiresAt: expires}))
+
+	results := make(chan error, 2)
+	go func() {
+		results <- s.RedeemAuthorizationCode(ctx, "code", &Token{AccessToken: "a", ExpiresAt: expires})
+	}()
+	go func() {
+		results <- other.RedeemAuthorizationCode(ctx, "code", &Token{AccessToken: "b", ExpiresAt: expires})
+	}()
+	successes := 0
+	for range 2 {
+		if err := <-results; err == nil {
+			successes++
+		} else {
+			require.ErrorIs(t, err, errorx.ErrInvalidGrant)
+		}
+	}
+	require.Equal(t, 1, successes)
+	reloaded, err := NewFileStorage(path)
+	require.NoError(t, err)
+	state, err := reloaded.load()
+	require.NoError(t, err)
+	require.Empty(t, state.AuthorizationCodes)
+	require.Len(t, state.Tokens, 1)
 }

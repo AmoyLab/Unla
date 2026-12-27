@@ -165,15 +165,23 @@ func (s *RedisStorage) GetAuthorizationCode(ctx context.Context, code string) (*
 
 // DeleteAuthorizationCode deletes an authorization code
 func (s *RedisStorage) DeleteAuthorizationCode(ctx context.Context, code string) error {
-	exists, err := s.client.Exists(ctx, authorizationCodePrefix+code).Result()
+	deleted, err := s.client.Del(ctx, authorizationCodePrefix+code).Result()
 	if err != nil {
 		return err
 	}
-	if exists == 0 {
+	if deleted == 0 {
 		return errorx.ErrInvalidGrant
 	}
+	return nil
+}
 
-	return s.client.Del(ctx, authorizationCodePrefix+code).Err()
+func (s *RedisStorage) RedeemAuthorizationCode(ctx context.Context, code string, token *Token) error {
+	// The existing code and token keys may occupy different Redis Cluster slots.
+	// Claim the code before writing the token so only one request can redeem it.
+	if err := s.DeleteAuthorizationCode(ctx, code); err != nil {
+		return err
+	}
+	return s.SaveToken(ctx, token)
 }
 
 // SaveToken saves a token

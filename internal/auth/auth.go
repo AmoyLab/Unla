@@ -2,13 +2,18 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"go.uber.org/zap"
 
 	"github.com/amoylab/unla/internal/common/config"
 	"github.com/amoylab/unla/internal/common/errorx"
 )
+
+const GitHubGatewayCallbackPath = "/authorize/github/callback"
 
 // Auth defines the authentication oauth interface
 type Auth interface {
@@ -97,6 +102,15 @@ func NewAuth(logger *zap.Logger, cfg config.AuthConfig) (Auth, error) {
 	}
 	if cfg.GitHub != nil {
 		a.githubOAuth = NewGitHubOAuth(logger, *cfg.GitHub)
+		if a.IsGitHubGateActive() {
+			callback, err := url.Parse(cfg.GitHub.RedirectURI)
+			if err != nil || callback.Hostname() == "" || callback.User != nil ||
+				(callback.Scheme != "https" && callback.Scheme != "http") ||
+				callback.Path != GitHubGatewayCallbackPath || callback.RawQuery != "" ||
+				callback.ForceQuery || callback.Fragment != "" {
+				return nil, fmt.Errorf("gateway GitHub redirect_uri must be an absolute HTTP(S) URL at %s", GitHubGatewayCallbackPath)
+			}
+		}
 	}
 	return a, nil
 }
@@ -133,8 +147,10 @@ func (a *auth) GetGitHubOAuth() ExternalOAuth {
 // IsGitHubGateActive returns true when the GitHub approval gate is active:
 // GitHub OAuth is configured and at least one allowed login is set.
 func (a *auth) IsGitHubGateActive() bool {
-	return a.cfg.GitHub != nil &&
-		a.cfg.GitHub.ClientID != "" &&
+	return a.IsOAuth2Enabled() && a.IsGitHubOAuthEnabled() &&
+		strings.TrimSpace(a.cfg.GitHub.ClientID) != "" &&
+		strings.TrimSpace(a.cfg.GitHub.ClientSecret) != "" &&
+		strings.TrimSpace(a.cfg.GitHub.RedirectURI) != "" &&
 		len(a.cfg.GitHub.AllowedLogins) > 0
 }
 

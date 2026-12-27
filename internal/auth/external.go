@@ -190,6 +190,7 @@ func (gh *GitHubOAuth) ExchangeCode(ctx context.Context, code string) (*External
 	data.Set("client_id", gh.clientID)
 	data.Set("client_secret", gh.clientSecret)
 	data.Set("code", code)
+	data.Set("redirect_uri", gh.redirectURI)
 
 	req, err := http.NewRequestWithContext(ctx, "POST", "https://github.com/login/oauth/access_token",
 		strings.NewReader(data.Encode()))

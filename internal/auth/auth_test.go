@@ -6,6 +6,7 @@ import (
 
 	"github.com/amoylab/unla/internal/common/config"
 	"github.com/amoylab/unla/internal/common/errorx"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
@@ -67,5 +68,38 @@ func TestNewAuth_WithProviders(t *testing.T) {
 	}
 	if a2.IsGoogleOAuthEnabled() {
 		t.Fatalf("expected google oauth disabled with missing secret")
+	}
+}
+
+func TestGitHubGatewayConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name, clientID, secret, callback string
+		logins                           config.StringList
+		active, invalid                  bool
+	}{
+		{"complete", "test-app", "test-secret", "https://gateway.example/authorize/github/callback", config.StringList{"tester"}, true, false},
+		{"dashboard callback", "test-app", "test-secret", "https://dashboard.example/api/auth/oauth/github/callback", config.StringList{"tester"}, false, true},
+		{"missing callback", "test-app", "test-secret", "", config.StringList{"tester"}, false, false},
+		{"missing secret", "test-app", "", "https://gateway.example/authorize/github/callback", config.StringList{"tester"}, false, false},
+		{"missing ID", "", "test-secret", "https://gateway.example/authorize/github/callback", config.StringList{"tester"}, false, false},
+		{"missing logins", "test-app", "test-secret", "https://gateway.example/authorize/github/callback", nil, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := NewAuth(zap.NewNop(), config.AuthConfig{
+				OAuth2: &config.OAuth2Config{Storage: config.OAuth2StorageConfig{Type: "memory"}},
+				GitHub: &config.GitHubOAuthConfig{
+					ClientID:      tc.clientID,
+					ClientSecret:  tc.secret,
+					RedirectURI:   tc.callback,
+					AllowedLogins: tc.logins,
+				},
+			})
+			if tc.invalid {
+				require.ErrorContains(t, err, GitHubGatewayCallbackPath)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.active, a.IsGitHubGateActive())
+		})
 	}
 }
