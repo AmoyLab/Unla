@@ -19,6 +19,12 @@ type Auth interface {
 	GetGitHubOAuth() ExternalOAuth
 	IsGoogleOAuthEnabled() bool
 	IsGitHubOAuthEnabled() bool
+	// IsGitHubGateActive reports whether GitHub login is required to approve
+	// gateway authorizations (GitHub OAuth configured with allowed logins).
+	IsGitHubGateActive() bool
+	// GetGitHubAllowedLogins returns the GitHub accounts allowed to approve
+	// gateway authorizations.
+	GetGitHubAllowedLogins() []string
 }
 
 type OAuth2 interface {
@@ -122,6 +128,23 @@ func (a *auth) GetGoogleOAuth() ExternalOAuth {
 // GetGitHubOAuth returns the GitHub OAuth provider
 func (a *auth) GetGitHubOAuth() ExternalOAuth {
 	return a.githubOAuth
+}
+
+// IsGitHubGateActive returns true when the GitHub approval gate is active:
+// GitHub OAuth is configured and at least one allowed login is set.
+func (a *auth) IsGitHubGateActive() bool {
+	return a.cfg.GitHub != nil &&
+		a.cfg.GitHub.ClientID != "" &&
+		len(a.cfg.GitHub.AllowedLogins) > 0
+}
+
+// GetGitHubAllowedLogins returns the GitHub accounts allowed to approve
+// gateway authorizations.
+func (a *auth) GetGitHubAllowedLogins() []string {
+	if a.cfg.GitHub == nil {
+		return nil
+	}
+	return a.cfg.GitHub.AllowedLogins
 }
 
 // IsGoogleOAuthEnabled returns true if Google OAuth is enabled

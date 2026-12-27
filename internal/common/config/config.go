@@ -147,6 +147,9 @@ type (
 		ClientID     string `yaml:"client_id"`
 		ClientSecret string `yaml:"client_secret"`
 		RedirectURI  string `yaml:"redirect_uri"`
+		// AllowedLogins restricts which GitHub accounts may approve gateway
+		// authorizations. Only meaningful for the MCP gateway process.
+		AllowedLogins StringList `yaml:"allowed_logins"`
 	}
 )
 

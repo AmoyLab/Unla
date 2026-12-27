@@ -1,12 +1,15 @@
 package core
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/amoylab/unla/internal/common/errorx"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 // handleOAuthServerMetadata handles the OAuth server metadata endpoint
@@ -24,8 +27,75 @@ func (s *Server) renderAuthorizationPage(c *gin.Context, clientName string, redi
 	})
 }
 
+// githubAuthorizeParams captures the original MCP client authorize query so it
+// can survive the round trip through the external GitHub login (carried in the
+// OAuth state parameter).
+type githubAuthorizeParams struct {
+	ClientID            string `json:"client_id"`
+	RedirectURI         string `json:"redirect_uri"`
+	ResponseType        string `json:"response_type"`
+	Scope               string `json:"scope,omitempty"`
+	ClientState         string `json:"client_state,omitempty"`
+	CodeChallenge       string `json:"code_challenge,omitempty"`
+	CodeChallengeMethod string `json:"code_challenge_method,omitempty"`
+}
+
+func encodeGitHubState(p githubAuthorizeParams) string {
+	raw, _ := json.Marshal(p)
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeGitHubState(state string) (*githubAuthorizeParams, bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(state)
+	if err != nil {
+		return nil, false
+	}
+	var p githubAuthorizeParams
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, false
+	}
+	if p.ClientID == "" || p.RedirectURI == "" || p.ResponseType == "" {
+		return nil, false
+	}
+	return &p, true
+}
+
 // handleOAuthAuthorize handles the OAuth authorization endpoint
 func (s *Server) handleOAuthAuthorize(c *gin.Context) {
+	// GitHub approval gate: authorizations can only be completed by an
+	// approved GitHub account, so redirect every request into the GitHub
+	// login flow (the plain approval page is disabled in this mode).
+	if s.auth.IsGitHubGateActive() {
+		if c.Request.Method == http.MethodPost {
+			// The approval page is disabled; only the GitHub callback can
+			// mint authorization codes in this mode.
+			s.logger.Warn("direct POST /authorize rejected by github gate",
+				zap.String("remote_addr", c.Request.RemoteAddr))
+			s.sendOAuthError(c, errorx.ErrInvalidRequest)
+			return
+		}
+		p := githubAuthorizeParams{
+			ClientID:            c.Query("client_id"),
+			RedirectURI:         c.Query("redirect_uri"),
+			ResponseType:        c.Query("response_type"),
+			Scope:               c.Query("scope"),
+			ClientState:         c.Query("state"),
+			CodeChallenge:       c.Query("code_challenge"),
+			CodeChallengeMethod: c.Query("code_challenge_method"),
+		}
+		if p.ClientID == "" || p.RedirectURI == "" || p.ResponseType == "" {
+			s.sendOAuthError(c, errorx.ErrInvalidRequest)
+			return
+		}
+		gh := s.auth.GetGitHubOAuth()
+		if gh == nil {
+			s.sendOAuthError(c, errorx.ErrInvalidRequest)
+			return
+		}
+		c.Redirect(http.StatusFound, gh.GetAuthURL(encodeGitHubState(p)))
+		return
+	}
+
 	// Get client info from request
 	clientID := c.Query("client_id")
 	redirectURI := c.Query("redirect_uri")
@@ -109,6 +179,104 @@ func (s *Server) handleOAuthRevoke(c *gin.Context) {
 	}
 
 	c.Status(http.StatusOK)
+}
+
+// handleGitHubAuthorizeCallback completes the GitHub approval gate: verify the
+// GitHub identity against the allowlist, then mint the MCP authorization code
+// and redirect back to the client's redirect_uri.
+func (s *Server) handleGitHubAuthorizeCallback(c *gin.Context) {
+	if !s.auth.IsGitHubGateActive() {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+		return
+	}
+	gh := s.auth.GetGitHubOAuth()
+	if gh == nil {
+		s.sendOAuthError(c, errorx.ErrInvalidRequest)
+		return
+	}
+	extCode := c.Query("code")
+	state := c.Query("state")
+	if extCode == "" || state == "" {
+		s.sendOAuthError(c, errorx.ErrInvalidRequest)
+		return
+	}
+	p, ok := decodeGitHubState(state)
+	if !ok {
+		s.logger.Warn("github authorize callback: invalid state")
+		s.sendOAuthError(c, errorx.ErrInvalidRequest)
+		return
+	}
+
+	tokenResp, err := gh.ExchangeCode(c.Request.Context(), extCode)
+	if err != nil {
+		s.logger.Error("github authorize callback: token exchange failed", zap.Error(err))
+		s.sendOAuthError(c, errorx.ErrInvalidGrant)
+		return
+	}
+	userInfo, err := gh.GetUserInfo(c.Request.Context(), tokenResp.AccessToken)
+	if err != nil {
+		s.logger.Error("github authorize callback: user info failed", zap.Error(err))
+		s.sendOAuthError(c, errorx.ErrInvalidRequest)
+		return
+	}
+
+	allowed := false
+	for _, login := range s.auth.GetGitHubAllowedLogins() {
+		if userInfo.Username == login {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		s.logger.Warn("github account not allowed to authorize",
+			zap.String("github_login", userInfo.Username))
+		c.String(http.StatusForbidden, "GitHub account %q is not allowed to authorize this gateway.", userInfo.Username)
+		return
+	}
+
+	// Re-issue the gateway authorization code through the internal OAuth
+	// service: replay the original client params as the authorize request.
+	q := url.Values{}
+	q.Set("client_id", p.ClientID)
+	q.Set("redirect_uri", p.RedirectURI)
+	q.Set("response_type", p.ResponseType)
+	if p.Scope != "" {
+		q.Set("scope", p.Scope)
+	}
+	if p.CodeChallenge != "" {
+		q.Set("code_challenge", p.CodeChallenge)
+		if p.CodeChallengeMethod == "" {
+			q.Set("code_challenge_method", "plain")
+		} else {
+			q.Set("code_challenge_method", p.CodeChallengeMethod)
+		}
+	}
+	fake := c.Request.Clone(c.Request.Context())
+	fake.Method = http.MethodPost
+	fake.URL = &url.URL{Path: "/authorize", RawQuery: q.Encode()}
+	resp, err := s.auth.Authorize(c.Request.Context(), fake)
+	if err != nil {
+		s.logger.Error("github authorize callback: internal authorize failed", zap.Error(err))
+		s.sendOAuthError(c, err)
+		return
+	}
+
+	u, err := url.Parse(p.RedirectURI)
+	if err != nil {
+		s.sendOAuthError(c, errorx.ErrInvalidRedirectURI)
+		return
+	}
+	uq := u.Query()
+	uq.Set("code", resp.Code)
+	if p.ClientState != "" {
+		uq.Set("state", p.ClientState)
+	}
+	u.RawQuery = uq.Encode()
+
+	s.logger.Info("github-gated authorization approved",
+		zap.String("github_login", userInfo.Username),
+		zap.String("client_id", p.ClientID))
+	c.Redirect(http.StatusFound, u.String())
 }
 
 // sendOAuthError sends an OAuth error response

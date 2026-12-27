@@ -146,6 +146,14 @@ auth:
       - "MCP-Protocol-Version"
     allowCredentials: true
 
+  # GitHub approval gate: MCP authorizations require GitHub login from an
+  # allowed account (empty client_id disables the gate).
+  github:
+    client_id: "${GITHUB_OAUTH_CLIENT_ID:}"
+    client_secret: "${GITHUB_OAUTH_CLIENT_SECRET:}"
+    redirect_uri: "${GITHUB_OAUTH_REDIRECT_URI:}"
+    allowed_logins: "${GITHUB_OAUTH_ALLOWED_LOGINS:}"
+
 forward:
   enabled: ${FORWARD_ENABLED:false}
   mcp_arg:

@@ -21,6 +21,8 @@ type mockAuthService struct {
 	register       func(ctx context.Context, r *http.Request) (*auth.ClientRegistrationResponse, error)
 	revoke         func(ctx context.Context, r *http.Request) error
 	validateToken  func(ctx context.Context, token string) error
+	githubGateActive  bool
+	githubAllowedLogins []string
 }
 
 func (m *mockAuthService) ServerMetadata(r *http.Request) map[string]interface{} {
@@ -91,6 +93,14 @@ func (m *mockAuthService) IsGoogleOAuthEnabled() bool {
 
 func (m *mockAuthService) IsGitHubOAuthEnabled() bool {
 	return false
+}
+
+func (m *mockAuthService) IsGitHubGateActive() bool {
+	return m.githubGateActive
+}
+
+func (m *mockAuthService) GetGitHubAllowedLogins() []string {
+	return m.githubAllowedLogins
 }
 
 func TestServer_handleOAuthServerMetadata(t *testing.T) {

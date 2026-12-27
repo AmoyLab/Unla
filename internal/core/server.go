@@ -199,6 +199,7 @@ func (s *Server) RegisterRoutes(ctx context.Context) error {
 		// oauthGroup.GET("/.well-known/oauth-protected-resource", s.handleOAuthServerMetadata)
 		oauthGroup.GET("/authorize", s.handleOAuthAuthorize)
 		oauthGroup.POST("/authorize", s.handleOAuthAuthorize)
+		oauthGroup.GET("/authorize/github/callback", s.handleGitHubAuthorizeCallback)
 		oauthGroup.POST("/token", s.handleOAuthToken)
 		oauthGroup.POST("/register", s.handleOAuthRegister)
 		oauthGroup.POST("/revoke", s.handleOAuthRevoke)
