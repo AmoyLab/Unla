@@ -36,6 +36,10 @@ type OAuth2 interface {
 	// ServerMetadata returns the server metadata
 	ServerMetadata(r *http.Request) map[string]interface{}
 
+	// IsPublicClient reports whether a registered client uses token endpoint
+	// authentication method "none".
+	IsPublicClient(ctx context.Context, clientID string) (bool, error)
+
 	// Authorize handles the authorization request
 	Authorize(ctx context.Context, r *http.Request) (*AuthorizationResponse, error)
 

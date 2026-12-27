@@ -15,13 +15,13 @@ import (
 )
 
 type mockAuthService struct {
-	serverMetadata func(r *http.Request) map[string]interface{}
-	authorize      func(ctx context.Context, r *http.Request) (*auth.AuthorizationResponse, error)
-	token          func(ctx context.Context, r *http.Request) (*auth.TokenResponse, error)
-	register       func(ctx context.Context, r *http.Request) (*auth.ClientRegistrationResponse, error)
-	revoke         func(ctx context.Context, r *http.Request) error
-	validateToken  func(ctx context.Context, token string) error
-	githubGateActive  bool
+	serverMetadata      func(r *http.Request) map[string]interface{}
+	authorize           func(ctx context.Context, r *http.Request) (*auth.AuthorizationResponse, error)
+	token               func(ctx context.Context, r *http.Request) (*auth.TokenResponse, error)
+	register            func(ctx context.Context, r *http.Request) (*auth.ClientRegistrationResponse, error)
+	revoke              func(ctx context.Context, r *http.Request) error
+	validateToken       func(ctx context.Context, token string) error
+	githubGateActive    bool
 	githubAllowedLogins []string
 }
 
@@ -30,6 +30,10 @@ func (m *mockAuthService) ServerMetadata(r *http.Request) map[string]interface{}
 		return m.serverMetadata(r)
 	}
 	return map[string]interface{}{"issuer": "test"}
+}
+
+func (m *mockAuthService) IsPublicClient(ctx context.Context, clientID string) (bool, error) {
+	return false, nil
 }
 
 func (m *mockAuthService) Authorize(ctx context.Context, r *http.Request) (*auth.AuthorizationResponse, error) {

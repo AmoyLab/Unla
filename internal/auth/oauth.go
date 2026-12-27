@@ -86,6 +86,17 @@ func (s *oauth) ServerMetadata(r *http.Request) map[string]interface{} {
 	}
 }
 
+// IsPublicClient reports whether a registered client is a public client.
+// It is used by the gateway approval flow to reject an invalid PKCE request
+// before sending the user to the external identity provider.
+func (s *oauth) IsPublicClient(ctx context.Context, clientID string) (bool, error) {
+	client, err := s.store.GetClient(ctx, clientID)
+	if err != nil {
+		return false, errorx.ErrInvalidClient
+	}
+	return client.IsPublicClient(), nil
+}
+
 // Authorize handles the authorization request
 func (s *oauth) Authorize(ctx context.Context, r *http.Request) (*AuthorizationResponse, error) {
 	// Get required parameters
@@ -99,7 +110,7 @@ func (s *oauth) Authorize(ctx context.Context, r *http.Request) (*AuthorizationR
 
 	// Validate required parameters
 	if clientID == "" || redirectURI == "" || responseType == "" {
-		return nil, errorx.ErrInvalidRequest
+		return nil, errorx.ErrMissingAuthorizationParameter
 	}
 
 	// Validate response type
@@ -123,10 +134,10 @@ func (s *oauth) Authorize(ctx context.Context, r *http.Request) (*AuthorizationR
 	// deprecated and it defeats the point of the challenge.
 	if codeChallenge == "" {
 		if client.IsPublicClient() {
-			return nil, errorx.ErrInvalidRequest
+			return nil, errorx.ErrMissingCodeChallenge
 		}
 	} else if codeChallengeMethod != "S256" {
-		return nil, errorx.ErrInvalidRequest
+		return nil, errorx.ErrUnsupportedCodeChallengeMethod
 	}
 
 	// Generate authorization code
@@ -370,13 +381,13 @@ func (s *oauth) handleAuthorizationCodeGrant(ctx context.Context, r *http.Reques
 
 	// Save token and mark the code redeemed
 	token := &storage.Token{
-		AccessToken:      accessToken,
-		TokenType:        "Bearer",
-		RefreshToken:     refreshToken,
-		ClientID:         client.ID,
-		Scope:            authCode.Scope,
+		AccessToken:       accessToken,
+		TokenType:         "Bearer",
+		RefreshToken:      refreshToken,
+		ClientID:          client.ID,
+		Scope:             authCode.Scope,
 		AuthorizationCode: code,
-		ExpiresAt:        time.Now().Add(time.Duration(expiresIn) * time.Second).Unix(),
+		ExpiresAt:         time.Now().Add(time.Duration(expiresIn) * time.Second).Unix(),
 	}
 	if err := s.store.RedeemAuthorizationCode(ctx, code, token); err != nil {
 		if errors.Is(err, errorx.ErrAuthorizationCodeReused) {

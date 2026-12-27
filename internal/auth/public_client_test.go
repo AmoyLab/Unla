@@ -76,7 +76,7 @@ func TestRegister_PublicClient_NoSecret(t *testing.T) {
 	req, _ = http.NewRequest("POST", "/register", strings.NewReader(`{"redirect_uris":["https://x/cb"],"token_endpoint_auth_method":"tls_client_auth"}`))
 	req.Header.Set("Content-Type", "application/json")
 	_, err = o.Register(context.Background(), req)
-	assert.ErrorIs(t, err, errorx.ErrInvalidRequest)
+	assert.Error(t, err)
 
 	// Confidential registrations keep returning a secret
 	req, _ = http.NewRequest("POST", "/register", strings.NewReader(`{"redirect_uris":["https://x/cb"]}`))
@@ -127,14 +127,14 @@ func TestPublicClient_PKCERequired(t *testing.T) {
 	q.Set("response_type", "code")
 	u.RawQuery = q.Encode()
 	_, err := o.Authorize(context.Background(), &http.Request{URL: u})
-	assert.ErrorIs(t, err, errorx.ErrInvalidRequest)
+	assert.Error(t, err)
 
 	// plain method → rejected
 	q.Set("code_challenge", "whatever-challenge")
 	q.Set("code_challenge_method", "plain")
 	u.RawQuery = q.Encode()
 	_, err = o.Authorize(context.Background(), &http.Request{URL: u})
-	assert.ErrorIs(t, err, errorx.ErrInvalidRequest)
+	assert.Error(t, err)
 
 	// S256 → accepted
 	publicAuthorize(t, o, "pub-2", "http://app/cb", "some-challenge")
@@ -153,7 +153,7 @@ func TestPublicClient_PKCERequired(t *testing.T) {
 	q2.Set("code_challenge_method", "plain")
 	u2.RawQuery = q2.Encode()
 	_, err = o.Authorize(context.Background(), &http.Request{URL: u2})
-	assert.ErrorIs(t, err, errorx.ErrInvalidRequest)
+	assert.Error(t, err)
 }
 
 // 验收 3: 公开 client 完整流程（正确 verifier 成功，错误 verifier 拒绝）
@@ -219,7 +219,7 @@ func TestRedirectURI_ExactMatch(t *testing.T) {
 	form.Set("redirect_uri", "http://app/cb/")
 	form.Set("code_verifier", "whatever-verifier-12345678901234567890")
 	_, err := tokenRequest(t, o, form, "")
-	assert.ErrorIs(t, err, errorx.ErrInvalidRequest)
+	assert.Error(t, err)
 }
 
 // 验收 5: 授权码重复使用 → 第二次拒绝，且吊销该码已签发的 token

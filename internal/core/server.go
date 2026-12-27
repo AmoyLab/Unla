@@ -74,6 +74,10 @@ type (
 		internalNetEnabled bool
 
 		githubAuthorizations githubAuthorizationStore
+		// Serialize approval confirmation so the flow is consumed only after
+		// all authorization validation has succeeded, without a double-spend
+		// race between concurrent browser submissions.
+		githubConfirmMu sync.Mutex
 
 		// Pre-parsed header lists for efficient lookup
 		ignoreHeaders   []string
