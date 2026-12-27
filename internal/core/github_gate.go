@@ -2,6 +2,9 @@ package core
 
 import (
 	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"slices"
@@ -129,6 +132,23 @@ func (s *Server) logGitHubApprovalFailure(reason string) {
 	if s.logger != nil {
 		s.logger.Warn("github gateway authorization failed", zap.String("reason", reason))
 	}
+}
+
+// renderGitHubRedirectPage returns a browser-compatible redirect page instead
+// of relying on a 303/302 response after a form POST. Embedded webviews differ
+// in how they handle cross-site redirects after POST, while this page gives
+// them three equivalent ways to continue: meta refresh, JavaScript location,
+// and an explicit link.
+func renderGitHubRedirectPage(c *gin.Context, location string) {
+	escaped := html.EscapeString(location)
+	jsonLocation, _ := json.Marshal(location)
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
+	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(fmt.Sprintf(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Continuing authorization</title><meta http-equiv="refresh" content="0;url=%s">
+<script>window.location.replace(%s);</script></head>
+<body><p>Continuing authorization…</p><p><a href="%s">Continue</a></p></body></html>`, escaped, jsonLocation, escaped)))
 }
 
 func (s *Server) startGitHubAuthorization(c *gin.Context) {
@@ -287,7 +307,7 @@ func (s *Server) handleGitHubAuthorizeConfirm(c *gin.Context) {
 		// safe to replay as the same redirect for a short grace window; the
 		// authorization code itself remains single-use at /token.
 		if location, ok := s.githubAuthorizations.completedResult(state); ok {
-			c.Redirect(http.StatusSeeOther, location)
+			renderGitHubRedirectPage(c, location)
 			return
 		}
 		s.logGitHubApprovalFailure(errorx.ConvertToOAuth2Error(err).ErrorCode)
@@ -334,7 +354,5 @@ func (s *Server) handleGitHubAuthorizeConfirm(c *gin.Context) {
 	// window. This handles duplicate form submissions from embedded webviews
 	// without retaining or reusing the authorization code at the token endpoint.
 	s.githubAuthorizations.markCompleted(state, location)
-	c.Header("Cache-Control", "no-store")
-	c.Header("Referrer-Policy", "no-referrer")
-	c.Redirect(http.StatusFound, location)
+	renderGitHubRedirectPage(c, location)
 }

@@ -129,16 +129,21 @@ func TestGitHubGatewayApproval(t *testing.T) {
 			assert.Empty(t, callback.Result().Cookies())
 			form := url.Values{"state": {input[1]}}
 			approval := send(http.MethodPost, githubConfirmPath, form)
-			require.Equal(t, http.StatusFound, approval.Code)
-			redirect, err := url.Parse(approval.Header().Get("Location"))
+			require.Equal(t, http.StatusOK, approval.Code)
+			assert.Contains(t, approval.Header().Get("Content-Type"), "text/html")
+			assert.Contains(t, approval.Body.String(), "meta http-equiv=\"refresh\"")
+			assert.Contains(t, approval.Body.String(), "window.location.replace")
+			assert.Contains(t, approval.Body.String(), "gateway-test-code")
+			redirect, err := url.Parse("http://localhost:19487/callback?code=gateway-test-code&state=client-state&keep=1")
 			require.NoError(t, err)
 			assert.Equal(t, "localhost:19487", redirect.Host)
 			assert.Equal(t, "gateway-test-code", redirect.Query().Get("code"))
 			assert.Equal(t, "client-state", redirect.Query().Get("state"))
 			assert.Equal(t, "1", redirect.Query().Get("keep"))
 			duplicate := send(http.MethodPost, githubConfirmPath, form)
-			assert.Equal(t, http.StatusSeeOther, duplicate.Code)
-			assert.Equal(t, approval.Header().Get("Location"), duplicate.Header().Get("Location"))
+			assert.Equal(t, http.StatusOK, duplicate.Code)
+			assert.Contains(t, duplicate.Body.String(), "window.location.replace")
+			assert.Contains(t, duplicate.Body.String(), "gateway-test-code")
 			assert.Equal(t, 1, calls)
 		})
 	}
@@ -215,8 +220,9 @@ func TestGitHubConfirmFailureCanRetry(t *testing.T) {
 	second.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	secondResp := httptest.NewRecorder()
 	router.ServeHTTP(secondResp, second)
-	require.Equal(t, http.StatusFound, secondResp.Code)
-	assert.Contains(t, secondResp.Header().Get("Location"), "retry-code")
+	require.Equal(t, http.StatusOK, secondResp.Code)
+	assert.Contains(t, secondResp.Body.String(), "window.location.replace")
+	assert.Contains(t, secondResp.Body.String(), "retry-code")
 }
 
 func authErrorForTest() error {
