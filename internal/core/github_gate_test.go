@@ -129,14 +129,16 @@ func TestGitHubGatewayApproval(t *testing.T) {
 			assert.Empty(t, callback.Result().Cookies())
 			form := url.Values{"state": {input[1]}}
 			approval := send(http.MethodPost, githubConfirmPath, form)
-			require.Equal(t, http.StatusSeeOther, approval.Code)
+			require.Equal(t, http.StatusFound, approval.Code)
 			redirect, err := url.Parse(approval.Header().Get("Location"))
 			require.NoError(t, err)
 			assert.Equal(t, "localhost:19487", redirect.Host)
 			assert.Equal(t, "gateway-test-code", redirect.Query().Get("code"))
 			assert.Equal(t, "client-state", redirect.Query().Get("state"))
 			assert.Equal(t, "1", redirect.Query().Get("keep"))
-			assert.Equal(t, http.StatusBadRequest, send(http.MethodPost, githubConfirmPath, form).Code)
+			duplicate := send(http.MethodPost, githubConfirmPath, form)
+			assert.Equal(t, http.StatusSeeOther, duplicate.Code)
+			assert.Equal(t, approval.Header().Get("Location"), duplicate.Header().Get("Location"))
 			assert.Equal(t, 1, calls)
 		})
 	}
@@ -213,7 +215,7 @@ func TestGitHubConfirmFailureCanRetry(t *testing.T) {
 	second.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	secondResp := httptest.NewRecorder()
 	router.ServeHTTP(secondResp, second)
-	require.Equal(t, http.StatusSeeOther, secondResp.Code)
+	require.Equal(t, http.StatusFound, secondResp.Code)
 	assert.Contains(t, secondResp.Header().Get("Location"), "retry-code")
 }
 

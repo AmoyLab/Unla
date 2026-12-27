@@ -26,9 +26,15 @@ type githubAuthorization struct {
 	expiresAt time.Time
 }
 
+type githubApprovalResult struct {
+	location  string
+	expiresAt time.Time
+}
+
 type githubAuthorizationStore struct {
-	mu      sync.Mutex
-	pending map[string]githubAuthorization
+	mu        sync.Mutex
+	pending   map[string]githubAuthorization
+	completed map[string]githubApprovalResult
 }
 
 func (s *githubAuthorizationStore) issue(flow githubAuthorization) string {
@@ -46,6 +52,14 @@ func (s *githubAuthorizationStore) issue(flow githubAuthorization) string {
 	}
 	if s.pending == nil {
 		s.pending = make(map[string]githubAuthorization)
+	}
+	if s.completed == nil {
+		s.completed = make(map[string]githubApprovalResult)
+	}
+	for state, result := range s.completed {
+		if !now.Before(result.expiresAt) {
+			delete(s.completed, state)
+		}
 	}
 
 	state := rand.Text()
@@ -70,6 +84,28 @@ func (s *githubAuthorizationStore) inspect(state string, confirmation bool) (git
 		return githubAuthorization{}, errorx.ErrAuthorizationFlowExpired
 	}
 	return flow, nil
+}
+
+func (s *githubAuthorizationStore) completedResult(state string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	result, ok := s.completed[state]
+	if !ok || !time.Now().Before(result.expiresAt) {
+		if ok {
+			delete(s.completed, state)
+		}
+		return "", false
+	}
+	return result.location, true
+}
+
+func (s *githubAuthorizationStore) markCompleted(state, location string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.completed == nil {
+		s.completed = make(map[string]githubApprovalResult)
+	}
+	s.completed[state] = githubApprovalResult{location: location, expiresAt: time.Now().Add(time.Minute)}
 }
 
 func (s *githubAuthorizationStore) consume(state string, confirmation bool) (githubAuthorization, bool) {
@@ -246,6 +282,14 @@ func (s *Server) handleGitHubAuthorizeConfirm(c *gin.Context) {
 	defer s.githubConfirmMu.Unlock()
 	flow, err := s.githubAuthorizations.inspect(state, true)
 	if err != nil {
+		// Some embedded webviews submit the approval form twice: once for the
+		// navigation and once for their OAuth bridge. A just-completed state is
+		// safe to replay as the same redirect for a short grace window; the
+		// authorization code itself remains single-use at /token.
+		if location, ok := s.githubAuthorizations.completedResult(state); ok {
+			c.Redirect(http.StatusSeeOther, location)
+			return
+		}
 		s.logGitHubApprovalFailure(errorx.ConvertToOAuth2Error(err).ErrorCode)
 		s.sendOAuthError(c, err)
 		return
@@ -285,7 +329,12 @@ func (s *Server) handleGitHubAuthorizeConfirm(c *gin.Context) {
 		q.Set("state", resp.State)
 	}
 	redirect.RawQuery = q.Encode()
+	location := redirect.String()
+	// Keep only the completed redirect for a very short idempotency grace
+	// window. This handles duplicate form submissions from embedded webviews
+	// without retaining or reusing the authorization code at the token endpoint.
+	s.githubAuthorizations.markCompleted(state, location)
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
-	c.Redirect(http.StatusSeeOther, redirect.String())
+	c.Redirect(http.StatusFound, location)
 }
