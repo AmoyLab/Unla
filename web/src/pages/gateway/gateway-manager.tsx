@@ -162,7 +162,9 @@ export function GatewayManager() {
   React.useEffect(() => {
     const monaco = window.monaco;
     if (monaco) {
-      configureMonacoYaml(monaco, {
+      // @monaco-editor/react and monaco-yaml ship structurally compatible Monaco
+      // instances but expose different TypeScript declarations.
+      configureMonacoYaml(monaco as unknown as Parameters<typeof configureMonacoYaml>[0], {
         enableSchemaRequest: true,
         schemas: [
           {
