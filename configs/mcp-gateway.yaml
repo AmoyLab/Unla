@@ -116,7 +116,9 @@ auth:
   oauth2:
     issuer: "${OAUTH2_ISSUER:https://github.com/amoylab/unla}"
     storage:
-      type: "${OAUTH2_STORAGE_TYPE:memory}"  # memory or redis
+      type: "${OAUTH2_STORAGE_TYPE:memory}"  # memory, file or redis
+      file:
+        path: "${OAUTH2_FILE_PATH:/data/oauth2-store.json}"
       redis:
         cluster_type: "${OAUTH2_REDIS_CLUSTER_TYPE:single}"
         addr: "${OAUTH2_REDIS_ADDR:localhost:6379}"

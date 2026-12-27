@@ -122,7 +122,11 @@ type (
 	}
 	OAuth2StorageConfig struct {
 		Type  string            `yaml:"type"`
+		File  OAuth2FileConfig  `yaml:"file"`
 		Redis OAuth2RedisConfig `yaml:"redis"`
+	}
+	OAuth2FileConfig struct {
+		Path string `yaml:"path"`
 	}
 	OAuth2RedisConfig struct {
 		ClusterType      string `yaml:"cluster_type"` // "single", "cluster" or "sentinel"
