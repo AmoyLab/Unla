@@ -394,6 +394,7 @@ export function RouterConfig({
                           auth: { mode: 'oauth2' }
                         };
                       } else {
+                        if ((updatedRouters[index].auth?.tokens?.length || 0) > 0 && !window.confirm(t('gateway.auth_disable_confirm'))) return;
                         const { auth: _auth, ...rest } = updatedRouters[index];
                         updatedRouters[index] = rest;
                       }

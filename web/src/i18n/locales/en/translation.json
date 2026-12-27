@@ -228,6 +228,7 @@
     "revoke_token_confirm": "Revoke this token? It will stop working after saving.",
     "auth_mode_change_confirm": "Changing the auth mode will remove existing static tokens and cannot be undone after saving. Continue?",
     "prefix_change_confirm": "Changing the prefix invalidates existing tokens; create new ones. Continue?",
+    "auth_disable_confirm": "Disabling authentication will remove existing static tokens and cannot be undone after saving. Continue?",
     "allow_origins": "Allowed Origins",
     "allow_methods": "Allowed Methods",
     "allow_headers": "Allowed Headers",
