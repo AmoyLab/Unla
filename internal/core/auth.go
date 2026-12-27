@@ -75,6 +75,7 @@ func (s *Server) handleOAuthAuthorize(c *gin.Context) {
 	state := c.Query("state")
 	responseType := c.Query("response_type")
 	scope := c.Query("scope")
+	resource := c.Query("resource")
 
 	// If it's a POST request, process the authorization
 	if c.Request.Method == http.MethodPost {
@@ -84,6 +85,7 @@ func (s *Server) handleOAuthAuthorize(c *gin.Context) {
 		state = c.PostForm("state")
 		responseType = c.PostForm("response_type")
 		scope = c.PostForm("scope")
+		resource = c.PostForm("resource")
 		codeChallenge := c.PostForm("code_challenge")
 		codeChallengeMethod := c.PostForm("code_challenge_method")
 
@@ -94,6 +96,7 @@ func (s *Server) handleOAuthAuthorize(c *gin.Context) {
 		q.Set("state", state)
 		q.Set("response_type", responseType)
 		q.Set("scope", scope)
+		q.Set("resource", resource)
 		q.Set("code_challenge", codeChallenge)
 		q.Set("code_challenge_method", codeChallengeMethod)
 		c.Request.URL.RawQuery = q.Encode()
@@ -170,7 +173,7 @@ func (s *Server) sendOAuthError(c *gin.Context, err error) {
 }
 
 // isValidAccessToken checks if the request has a valid Bearer token
-func (s *Server) isValidAccessToken(r *http.Request) bool {
+func (s *Server) isValidAccessToken(r *http.Request, prefix ...string) bool {
 	auth := r.Header.Get("Authorization")
 	if auth == "" {
 		return false
@@ -181,6 +184,6 @@ func (s *Server) isValidAccessToken(r *http.Request) bool {
 	}
 
 	// Validate token using auth service
-	err := s.auth.ValidateToken(r.Context(), parts[1])
+	err := s.auth.ValidateToken(r.Context(), parts[1], prefix...)
 	return err == nil
 }

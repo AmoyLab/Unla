@@ -53,7 +53,7 @@ type OAuth2 interface {
 	Revoke(ctx context.Context, r *http.Request) error
 
 	// ValidateToken validates an access token
-	ValidateToken(ctx context.Context, token string) error
+	ValidateToken(ctx context.Context, token string, expectedPrefix ...string) error
 }
 
 // AuthorizationResponse represents the response from the authorization endpoint
@@ -130,12 +130,12 @@ func (a *auth) GetOAuth2CORS() *config.CORSConfig {
 }
 
 // ValidateToken validates an access token
-func (a *auth) ValidateToken(ctx context.Context, token string) error {
+func (a *auth) ValidateToken(ctx context.Context, token string, expectedPrefix ...string) error {
 	if a.OAuth2 == nil {
 		return errorx.ErrOAuth2NotEnabled
 	}
 
-	return a.OAuth2.ValidateToken(ctx, token)
+	return a.OAuth2.ValidateToken(ctx, token, expectedPrefix...)
 }
 
 // GetGoogleOAuth returns the Google OAuth provider

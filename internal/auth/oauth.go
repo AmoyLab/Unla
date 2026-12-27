@@ -82,6 +82,7 @@ func (s *oauth) ServerMetadata(r *http.Request) map[string]interface{} {
 			"openid",
 			"profile",
 			"email",
+			"mcp:invoke",
 		},
 	}
 }
@@ -104,6 +105,7 @@ func (s *oauth) Authorize(ctx context.Context, r *http.Request) (*AuthorizationR
 	redirectURI := r.URL.Query().Get("redirect_uri")
 	responseType := r.URL.Query().Get("response_type")
 	scope := r.URL.Query().Get("scope")
+	resource := r.URL.Query().Get("resource")
 	state := r.URL.Query().Get("state")
 	codeChallenge := r.URL.Query().Get("code_challenge")
 	codeChallengeMethod := r.URL.Query().Get("code_challenge_method")
@@ -111,6 +113,16 @@ func (s *oauth) Authorize(ctx context.Context, r *http.Request) (*AuthorizationR
 	// Validate required parameters
 	if clientID == "" || redirectURI == "" || responseType == "" {
 		return nil, errorx.ErrMissingAuthorizationParameter
+	}
+	if resource == "" {
+		return nil, errorx.ErrMissingAuthorizationParameter
+	}
+	parsedResource, err := url.Parse(resource)
+	if err != nil || (parsedResource.Scheme != "http" && parsedResource.Scheme != "https") || parsedResource.Host == "" || parsedResource.RawQuery != "" || parsedResource.Fragment != "" || parsedResource.User != nil {
+		return nil, errorx.ErrInvalidRequest
+	}
+	if resourcePrefix(resource) == "" {
+		return nil, errorx.ErrInvalidRequest
 	}
 
 	// Validate response type
@@ -140,6 +152,16 @@ func (s *oauth) Authorize(ctx context.Context, r *http.Request) (*AuthorizationR
 		return nil, errorx.ErrUnsupportedCodeChallengeMethod
 	}
 
+	requestedScopes := strings.Fields(scope)
+	for _, item := range requestedScopes {
+		if item != "openid" && item != "profile" && item != "email" && item != "mcp:invoke" {
+			return nil, errorx.ErrInvalidScope
+		}
+	}
+	if len(requestedScopes) == 0 {
+		requestedScopes = []string{"mcp:invoke"}
+	}
+
 	// Generate authorization code
 	code := generateAuthorizationCode()
 	expiresAt := time.Now().Add(10 * time.Minute).Unix()
@@ -149,7 +171,8 @@ func (s *oauth) Authorize(ctx context.Context, r *http.Request) (*AuthorizationR
 		Code:                code,
 		ClientID:            clientID,
 		RedirectURI:         redirectURI,
-		Scope:               strings.Split(scope, " "),
+		Resource:            resource,
+		Scope:               requestedScopes,
 		CodeChallenge:       codeChallenge,
 		CodeChallengeMethod: codeChallengeMethod,
 		ExpiresAt:           expiresAt,
@@ -332,6 +355,7 @@ func (s *oauth) handleAuthorizationCodeGrant(ctx context.Context, r *http.Reques
 	code := r.PostForm.Get("code")
 	redirectURI := r.PostForm.Get("redirect_uri")
 	codeVerifier := r.PostForm.Get("code_verifier")
+	resource := r.PostForm.Get("resource")
 
 	// Get authorization code
 	authCode, err := s.store.GetAuthorizationCode(ctx, code)
@@ -339,10 +363,14 @@ func (s *oauth) handleAuthorizationCodeGrant(ctx context.Context, r *http.Reques
 		return nil, err
 	}
 
-	// Validate client ID
+	// Validate client ID and resource binding
 	if authCode.ClientID != client.ID {
 		return nil, errorx.ErrInvalidClient
 	}
+	if resource != "" && resource != authCode.Resource {
+		return nil, errorx.ErrInvalidGrant
+	}
+	resource = authCode.Resource
 
 	// Validate redirect URI (exact match against the registered value)
 	if !slices.Contains(client.RedirectURIs, redirectURI) || authCode.RedirectURI != redirectURI {
@@ -385,6 +413,8 @@ func (s *oauth) handleAuthorizationCodeGrant(ctx context.Context, r *http.Reques
 		TokenType:         "Bearer",
 		RefreshToken:      refreshToken,
 		ClientID:          client.ID,
+		Resource:          authCode.Resource,
+		Prefix:            resourcePrefix(authCode.Resource),
 		Scope:             authCode.Scope,
 		AuthorizationCode: code,
 		ExpiresAt:         time.Now().Add(time.Duration(expiresIn) * time.Second).Unix(),
@@ -412,6 +442,7 @@ func (s *oauth) handleAuthorizationCodeGrant(ctx context.Context, r *http.Reques
 // bounds the blast radius of a leaked refresh token.
 func (s *oauth) handleRefreshTokenGrant(ctx context.Context, r *http.Request, client *storage.Client) (*TokenResponse, error) {
 	refreshToken := r.PostForm.Get("refresh_token")
+	resource := r.PostForm.Get("resource")
 	if refreshToken == "" {
 		return nil, errorx.ErrInvalidRequest
 	}
@@ -424,6 +455,10 @@ func (s *oauth) handleRefreshTokenGrant(ctx context.Context, r *http.Request, cl
 		if old.ClientID != client.ID {
 			return nil, errorx.ErrInvalidClient
 		}
+		if resource != "" && resource != old.Resource {
+			return nil, errorx.ErrInvalidGrant
+		}
+		resource = old.Resource
 
 		// Generate new token pair; the old refresh token is dead after this.
 		accessToken := generateAccessToken()
@@ -440,6 +475,8 @@ func (s *oauth) handleRefreshTokenGrant(ctx context.Context, r *http.Request, cl
 			TokenType:    "Bearer",
 			RefreshToken: newRefreshToken,
 			ClientID:     client.ID,
+			Resource:     old.Resource,
+			Prefix:       old.Prefix,
 			Scope:        old.Scope,
 			ExpiresAt:    time.Now().Add(time.Duration(expiresIn) * time.Second).Unix(),
 		}, nil
@@ -477,6 +514,32 @@ func generateClientSecret() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+func requestResource(r *http.Request) string {
+	scheme := r.Header.Get("X-Forwarded-Proto")
+	if scheme == "" {
+		scheme = "http"
+	}
+	host := r.Host
+	if host == "" && r.URL != nil {
+		host = r.URL.Host
+	}
+	return fmt.Sprintf("%s://%s", scheme, host)
+}
+
+func resourcePrefix(resource string) string {
+	u, err := url.Parse(resource)
+	if err != nil {
+		return ""
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	for _, suffix := range []string{"/mcp", "/sse", "/message"} {
+		if strings.HasSuffix(path, suffix) {
+			return strings.TrimSuffix(strings.TrimSuffix(path, suffix), "/")
+		}
+	}
+	return ""
+}
+
 func computeCodeChallenge(codeVerifier string, method string) (string, error) {
 	switch method {
 	case "S256":
@@ -489,11 +552,18 @@ func computeCodeChallenge(codeVerifier string, method string) (string, error) {
 }
 
 // ValidateToken validates an access token
-func (s *oauth) ValidateToken(ctx context.Context, token string) error {
+func (s *oauth) ValidateToken(ctx context.Context, token string, expectedPrefix ...string) error {
 	// Get token from store
 	tokenInfo, err := s.store.GetToken(ctx, token)
 	if err != nil {
 		return err
+	}
+
+	if !slices.Contains(tokenInfo.Scope, "mcp:invoke") {
+		return errorx.ErrInvalidScope
+	}
+	if len(expectedPrefix) > 0 && (tokenInfo.Prefix == "" || tokenInfo.Prefix != expectedPrefix[0]) {
+		return errorx.ErrInvalidGrant
 	}
 
 	// Check if token is expired

@@ -64,7 +64,7 @@ func (m *mockAuthService) Revoke(ctx context.Context, r *http.Request) error {
 	return nil
 }
 
-func (m *mockAuthService) ValidateToken(ctx context.Context, token string) error {
+func (m *mockAuthService) ValidateToken(ctx context.Context, token string, _ ...string) error {
 	if m.validateToken != nil {
 		return m.validateToken(ctx, token)
 	}

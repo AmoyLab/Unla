@@ -44,8 +44,8 @@ func (fakeOAuth2) Token(_ context.Context, _ *http.Request) (*inta.TokenResponse
 func (fakeOAuth2) Register(_ context.Context, _ *http.Request) (*inta.ClientRegistrationResponse, error) {
 	return &inta.ClientRegistrationResponse{ClientID: "id"}, nil
 }
-func (fakeOAuth2) Revoke(_ context.Context, _ *http.Request) error { return nil }
-func (fakeOAuth2) ValidateToken(_ context.Context, _ string) error { return nil }
+func (fakeOAuth2) Revoke(_ context.Context, _ *http.Request) error              { return nil }
+func (fakeOAuth2) ValidateToken(_ context.Context, _ string, _ ...string) error { return nil }
 
 func TestHandleOAuthAuthorize_GET_RendersPage(t *testing.T) {
 	// Ensure template exists for rendering

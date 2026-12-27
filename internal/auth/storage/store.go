@@ -56,6 +56,10 @@ type Client struct {
 // AuthorizationCode represents an authorization code
 type AuthorizationCode struct {
 	Code                string   `json:"code"`
+	Resource            string   `json:"resource,omitempty"`
+	Prefix              string   `json:"prefix,omitempty"`
+	Subject             string   `json:"subject,omitempty"`
+	SubjectLogin        string   `json:"subject_login,omitempty"`
 	ClientID            string   `json:"client_id"`
 	RedirectURI         string   `json:"redirect_uri"`
 	Scope               []string `json:"scope"`
@@ -68,12 +72,16 @@ type AuthorizationCode struct {
 
 // Token represents an OAuth2 token
 type Token struct {
-	AccessToken      string   `json:"access_token"`
-	TokenType        string   `json:"token_type"`
-	RefreshToken     string   `json:"refresh_token,omitempty"`
-	ClientID         string   `json:"client_id"`
-	Scope            []string `json:"scope"`
-	AuthorizationCode string  `json:"authorization_code,omitempty"`
-	ExpiresAt        int64    `json:"expires_at"`
-	CreatedAt        int64    `json:"created_at"`
+	AccessToken       string   `json:"access_token"`
+	Resource          string   `json:"resource,omitempty"`
+	Prefix            string   `json:"prefix,omitempty"`
+	Subject           string   `json:"subject,omitempty"`
+	SubjectLogin      string   `json:"subject_login,omitempty"`
+	TokenType         string   `json:"token_type"`
+	RefreshToken      string   `json:"refresh_token,omitempty"`
+	ClientID          string   `json:"client_id"`
+	Scope             []string `json:"scope"`
+	AuthorizationCode string   `json:"authorization_code,omitempty"`
+	ExpiresAt         int64    `json:"expires_at"`
+	CreatedAt         int64    `json:"created_at"`
 }

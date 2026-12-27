@@ -165,7 +165,7 @@ func (s *Server) startGitHubAuthorization(c *gin.Context) {
 	}
 
 	params := make(url.Values)
-	for _, key := range []string{"client_id", "redirect_uri", "response_type", "scope", "state", "code_challenge", "code_challenge_method"} {
+	for _, key := range []string{"client_id", "redirect_uri", "response_type", "scope", "resource", "state", "code_challenge", "code_challenge_method"} {
 		if v := c.Query(key); v != "" {
 			params.Set(key, v)
 		}

@@ -264,7 +264,7 @@ func (s *Server) handleRoot(c *gin.Context) {
 	auth := s.state.GetAuth(prefix)
 	if auth != nil && auth.Mode == cnst.AuthModeOAuth2 {
 		// Validate access token
-		if !s.isValidAccessToken(c.Request) {
+		if !s.isValidAccessToken(c.Request, prefix) {
 			metadataURL := requestBaseURL(c.Request) + "/.well-known/oauth-protected-resource" + path
 			c.Header("WWW-Authenticate", bearerChallenge(metadataURL))
 			c.JSON(http.StatusUnauthorized, gin.H{

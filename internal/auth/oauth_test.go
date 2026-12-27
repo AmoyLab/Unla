@@ -72,7 +72,8 @@ func TestAuthorize_Success_And_InvalidCases(t *testing.T) {
 	q.Set("client_id", "cli-1")
 	q.Set("redirect_uri", "http://app/callback")
 	q.Set("response_type", "code")
-	q.Set("scope", "openid email")
+	q.Set("scope", "openid email mcp:invoke")
+	q.Set("resource", "http://localhost/gateway/test/mcp")
 	q.Set("state", "st")
 	u.RawQuery = q.Encode()
 	req := &http.Request{URL: u}
@@ -87,6 +88,7 @@ func TestAuthorize_Success_And_InvalidCases(t *testing.T) {
 	q2.Set("client_id", "cli-1")
 	q2.Set("redirect_uri", "http://app/callback")
 	q2.Set("response_type", "token")
+	q2.Set("resource", "http://localhost/gateway/test/mcp")
 	u2.RawQuery = q2.Encode()
 	_, err = o.Authorize(context.Background(), &http.Request{URL: u2})
 	assert.ErrorIs(t, err, errorx.ErrUnsupportedGrantType)
@@ -97,6 +99,7 @@ func TestAuthorize_Success_And_InvalidCases(t *testing.T) {
 	q3.Set("client_id", "cli-1")
 	q3.Set("redirect_uri", "http://evil/callback")
 	q3.Set("response_type", "code")
+	q3.Set("resource", "http://localhost/gateway/test/mcp")
 	u3.RawQuery = q3.Encode()
 	_, err = o.Authorize(context.Background(), &http.Request{URL: u3})
 	assert.ErrorIs(t, err, errorx.ErrInvalidRedirectURI)
@@ -112,6 +115,8 @@ func TestToken_AuthorizationCode_Success_And_Errors(t *testing.T) {
 	q.Set("client_id", "cli-2")
 	q.Set("redirect_uri", "http://app/cb")
 	q.Set("response_type", "code")
+	q.Set("resource", "http://localhost/gateway/test/mcp")
+	q.Set("scope", "mcp:invoke")
 	u.RawQuery = q.Encode()
 	ar, err := o.Authorize(context.Background(), &http.Request{URL: u})
 	assert.NoError(t, err)
@@ -193,7 +198,7 @@ func TestRegister_And_Revoke_And_ValidateToken(t *testing.T) {
 		TokenType:    "Bearer",
 		RefreshToken: "rtk",
 		ClientID:     rr.ClientID,
-		Scope:        []string{"openid"},
+		Scope:        []string{"openid", "mcp:invoke"},
 		ExpiresAt:    time.Now().Add(10 * time.Second).Unix(),
 	}
 	assert.NoError(t, o.store.SaveToken(context.Background(), tok))
@@ -252,7 +257,7 @@ func TestToken_AuthorizationCode_ExpiryAndClientIDValidation(t *testing.T) {
 				Code:        "testcode-" + tc.name,
 				ClientID:    "cli-x",
 				RedirectURI: "http://app/cb",
-				Scope:       []string{"openid"},
+				Scope:       []string{"openid", "mcp:invoke"},
 				ExpiresAt:   time.Now().Add(10 * time.Minute).Unix(),
 			}
 			tc.codeSetup(authCode)
@@ -293,6 +298,8 @@ func TestPKCE_CodeVerifier(t *testing.T) {
 		q.Set("response_type", "code")
 		q.Set("code_challenge", codeChallenge)
 		q.Set("code_challenge_method", "S256")
+		q.Set("resource", "http://localhost/gateway/test/mcp")
+		q.Set("scope", "mcp:invoke")
 		u.RawQuery = q.Encode()
 		ar, err := o.Authorize(context.Background(), &http.Request{URL: u})
 		assert.NoError(t, err)
@@ -328,6 +335,8 @@ func TestPKCE_CodeVerifier(t *testing.T) {
 		q.Set("response_type", "code")
 		q.Set("code_challenge", codeChallenge)
 		q.Set("code_challenge_method", "S256")
+		q.Set("resource", "http://localhost/gateway/test/mcp")
+		q.Set("scope", "mcp:invoke")
 		u.RawQuery = q.Encode()
 		ar, err := o.Authorize(context.Background(), &http.Request{URL: u})
 		assert.NoError(t, err)
@@ -361,6 +370,8 @@ func TestPKCE_CodeVerifier(t *testing.T) {
 		q.Set("response_type", "code")
 		q.Set("code_challenge", codeChallenge)
 		q.Set("code_challenge_method", "S256")
+		q.Set("resource", "http://localhost/gateway/test/mcp")
+		q.Set("scope", "mcp:invoke")
 		u.RawQuery = q.Encode()
 		ar, err := o.Authorize(context.Background(), &http.Request{URL: u})
 		assert.NoError(t, err)
@@ -405,6 +416,8 @@ func TestPKCE_CodeVerifier(t *testing.T) {
 		q.Set("client_id", "cli-pkce")
 		q.Set("redirect_uri", "http://app/cb")
 		q.Set("response_type", "code")
+		q.Set("resource", "http://localhost/gateway/test/mcp")
+		q.Set("scope", "mcp:invoke")
 		u.RawQuery = q.Encode()
 		ar, err := o.Authorize(context.Background(), &http.Request{URL: u})
 		assert.NoError(t, err)
