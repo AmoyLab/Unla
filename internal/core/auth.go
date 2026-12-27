@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,9 +13,46 @@ import (
 	"go.uber.org/zap"
 )
 
+// requestBaseURL derives the externally visible base URL from the request,
+// honoring the X-Forwarded-Proto header set by reverse proxies/tunnels.
+func requestBaseURL(r *http.Request) string {
+	scheme := r.Header.Get("X-Forwarded-Proto")
+	if scheme == "" {
+		scheme = "http"
+	}
+	return fmt.Sprintf("%s://%s", scheme, r.Host)
+}
+
+// bearerChallenge builds the RFC 6750 WWW-Authenticate challenge for a
+// protected MCP endpoint, pointing clients at the RFC 9728 metadata URL
+// so they can discover authorization_servers without hardcoding paths.
+func bearerChallenge(metadataURL string) string {
+	return fmt.Sprintf(`Bearer realm="OAuth", resource_metadata="%s", error="invalid_token", error_description="Missing or invalid access token"`, metadataURL)
+}
+
 // handleOAuthServerMetadata handles the OAuth server metadata endpoint
 func (s *Server) handleOAuthServerMetadata(c *gin.Context) {
 	metadata := s.auth.ServerMetadata(c.Request)
+	c.JSON(http.StatusOK, metadata)
+}
+
+// handleOAuthProtectedResourceMetadata implements RFC 9728 protected
+// resource metadata discovery. It serves both the bare form
+// (/​.well-known/oauth-protected-resource, resource = gateway root) and
+// the path-suffix form (/​.well-known/oauth-protected-resource/<mcp-path>,
+// resource = the addressed MCP endpoint).
+func (s *Server) handleOAuthProtectedResourceMetadata(c *gin.Context) {
+	baseURL := requestBaseURL(c.Request)
+	resource := baseURL
+	if rest := c.Param("rest"); rest != "" && rest != "/" {
+		resource = baseURL + strings.TrimSuffix(rest, "/")
+	}
+	metadata := map[string]interface{}{
+		"resource":                resource,
+		"authorization_servers":   []string{baseURL},
+		"bearer_methods_supported": []string{"header"},
+		"scopes_supported":        []string{"openid", "profile", "email"},
+	}
 	c.JSON(http.StatusOK, metadata)
 }
 

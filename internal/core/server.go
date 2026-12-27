@@ -196,7 +196,9 @@ func (s *Server) RegisterRoutes(ctx context.Context) error {
 
 		// Register OAuth routes
 		oauthGroup.GET("/.well-known/oauth-authorization-server", s.handleOAuthServerMetadata)
-		// oauthGroup.GET("/.well-known/oauth-protected-resource", s.handleOAuthServerMetadata)
+		// RFC 9728 protected resource metadata discovery (bare + path-suffix forms)
+		oauthGroup.GET("/.well-known/oauth-protected-resource", s.handleOAuthProtectedResourceMetadata)
+		oauthGroup.GET("/.well-known/oauth-protected-resource/*rest", s.handleOAuthProtectedResourceMetadata)
 		oauthGroup.GET("/authorize", s.handleOAuthAuthorize)
 		oauthGroup.POST("/authorize", s.handleOAuthAuthorize)
 		oauthGroup.GET("/authorize/github/callback", s.handleGitHubAuthorizeCallback)
@@ -252,7 +254,8 @@ func (s *Server) handleRoot(c *gin.Context) {
 	if auth != nil && auth.Mode == cnst.AuthModeOAuth2 {
 		// Validate access token
 		if !s.isValidAccessToken(c.Request) {
-			c.Header("WWW-Authenticate", `Bearer realm="OAuth", error="invalid_token", error_description="Missing or invalid access token"`)
+			metadataURL := requestBaseURL(c.Request) + "/.well-known/oauth-protected-resource" + path
+			c.Header("WWW-Authenticate", bearerChallenge(metadataURL))
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"error":             "invalid_token",
 				"error_description": "Missing or invalid access token",
