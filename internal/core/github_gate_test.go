@@ -86,23 +86,20 @@ func TestGitHubGatewayApproval(t *testing.T) {
 			router.GET(auth.GitHubGatewayCallbackPath, server.handleGitHubAuthorizeCallback)
 			router.POST(githubConfirmPath, server.handleGitHubAuthorizeConfirm)
 
-			send := func(method, target string, body url.Values, cookie *http.Cookie) *httptest.ResponseRecorder {
+			send := func(method, target string, body url.Values) *httptest.ResponseRecorder {
 				r := httptest.NewRequest(method, "https://gateway.example"+target, strings.NewReader(body.Encode()))
 				if body != nil {
 					r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-				}
-				if cookie != nil {
-					r.AddCookie(cookie)
 				}
 				w := httptest.NewRecorder()
 				router.ServeHTTP(w, r)
 				return w
 			}
 
-			require.Equal(t, http.StatusBadRequest, send(http.MethodGet, "/authorize", nil, nil).Code)
-			require.Equal(t, http.StatusBadRequest, send(http.MethodPost, "/authorize", params, nil).Code)
+			require.Equal(t, http.StatusBadRequest, send(http.MethodGet, "/authorize", nil).Code)
+			require.Equal(t, http.StatusBadRequest, send(http.MethodPost, "/authorize", params).Code)
 
-			start := send(http.MethodGet, authorizeURL, nil, nil)
+			start := send(http.MethodGet, authorizeURL, nil)
 			require.Equal(t, http.StatusFound, start.Code)
 			location, err := url.Parse(start.Header().Get("Location"))
 			require.NoError(t, err)
@@ -110,30 +107,18 @@ func TestGitHubGatewayApproval(t *testing.T) {
 			state := location.Query().Get("state")
 			require.NotEmpty(t, state)
 			assert.Equal(t, params, server.githubAuthorizations.pending[state].params)
-			cookies := start.Result().Cookies()
-			require.Len(t, cookies, 1)
-			assert.True(t, cookies[0].HttpOnly && cookies[0].Secure)
-			assert.Equal(t, http.SameSiteLaxMode, cookies[0].SameSite)
+			assert.Empty(t, start.Result().Cookies(), "GitHub gate must not require browser cookies")
 
-			secondStart := send(http.MethodGet, authorizeURL, nil, nil)
+			secondStart := send(http.MethodGet, authorizeURL, nil)
 			require.Equal(t, http.StatusFound, secondStart.Code)
-			otherCookies := secondStart.Result().Cookies()
-			require.Len(t, otherCookies, 1)
-			assert.NotEqual(t, cookies[0].Name, otherCookies[0].Name)
+			assert.Empty(t, secondStart.Result().Cookies())
 
 			callbackURL := auth.GitHubGatewayCallbackPath + "?" + url.Values{
 				"code": {"provider-test-code"}, "state": {state},
 			}.Encode()
-			require.Equal(t, http.StatusBadRequest, send(http.MethodGet, callbackURL, nil, nil).Code)
-			require.Equal(t, http.StatusBadRequest, send(http.MethodGet, callbackURL, nil, otherCookies[0]).Code)
-			callback := send(http.MethodGet, callbackURL, nil, cookies[0])
+			callback := send(http.MethodGet, callbackURL, nil)
 			require.Equal(t, tc.wantStatus, callback.Code)
 			require.Zero(t, calls)
-			retryStatus := http.StatusBadRequest
-			if tc.wantStatus == http.StatusForbidden {
-				retryStatus = http.StatusForbidden
-			}
-			require.Equal(t, retryStatus, send(http.MethodGet, callbackURL, nil, cookies[0]).Code)
 			if tc.wantStatus != http.StatusOK {
 				return
 			}
@@ -141,14 +126,9 @@ func TestGitHubGatewayApproval(t *testing.T) {
 			input := regexp.MustCompile(`name="state" value="([^"]+)"`).FindStringSubmatch(callback.Body.String())
 			require.Len(t, input, 2)
 			assert.Contains(t, callback.Body.String(), tc.login)
-			approvalCookies := callback.Result().Cookies()
-			require.Len(t, approvalCookies, 2)
-			assert.Equal(t, cookies[0].Name, approvalCookies[0].Name)
-			assert.Equal(t, -1, approvalCookies[0].MaxAge)
-			assert.Equal(t, githubBrowserCookiePrefix+input[1], approvalCookies[1].Name)
+			assert.Empty(t, callback.Result().Cookies())
 			form := url.Values{"state": {input[1]}}
-			require.Equal(t, http.StatusBadRequest, send(http.MethodPost, githubConfirmPath, form, cookies[0]).Code)
-			approval := send(http.MethodPost, githubConfirmPath, form, approvalCookies[1])
+			approval := send(http.MethodPost, githubConfirmPath, form)
 			require.Equal(t, http.StatusSeeOther, approval.Code)
 			redirect, err := url.Parse(approval.Header().Get("Location"))
 			require.NoError(t, err)
@@ -156,7 +136,7 @@ func TestGitHubGatewayApproval(t *testing.T) {
 			assert.Equal(t, "gateway-test-code", redirect.Query().Get("code"))
 			assert.Equal(t, "client-state", redirect.Query().Get("state"))
 			assert.Equal(t, "1", redirect.Query().Get("keep"))
-			assert.Equal(t, http.StatusBadRequest, send(http.MethodPost, githubConfirmPath, form, approvalCookies[1]).Code)
+			assert.Equal(t, http.StatusBadRequest, send(http.MethodPost, githubConfirmPath, form).Code)
 			assert.Equal(t, 1, calls)
 		})
 	}
@@ -212,20 +192,18 @@ func TestGitHubConfirmFailureCanRetry(t *testing.T) {
 	state := start.Header().Get("Location")
 	githubURL, err := url.Parse(state)
 	require.NoError(t, err)
-	browserCookie := start.Result().Cookies()[0]
+	assert.Empty(t, start.Result().Cookies())
 
 	callback := httptest.NewRequest(http.MethodGet, auth.GitHubGatewayCallbackPath+"?"+url.Values{"code": {"provider"}, "state": {githubURL.Query().Get("state")}}.Encode(), nil)
-	callback.AddCookie(browserCookie)
 	callbackResp := httptest.NewRecorder()
 	router.ServeHTTP(callbackResp, callback)
 	require.Equal(t, http.StatusOK, callbackResp.Code)
 	approvalState := regexp.MustCompile(`name="state" value="([^"]+)"`).FindStringSubmatch(callbackResp.Body.String())[1]
-	approvalCookie := callbackResp.Result().Cookies()[1]
+	assert.Empty(t, callbackResp.Result().Cookies())
 	form := url.Values{"state": {approvalState}}
 
 	first := httptest.NewRequest(http.MethodPost, "https://gateway.example"+githubConfirmPath, strings.NewReader(form.Encode()))
 	first.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	first.AddCookie(approvalCookie)
 	firstResp := httptest.NewRecorder()
 	router.ServeHTTP(firstResp, first)
 	require.Equal(t, http.StatusBadRequest, firstResp.Code)
@@ -233,7 +211,6 @@ func TestGitHubConfirmFailureCanRetry(t *testing.T) {
 
 	second := httptest.NewRequest(http.MethodPost, "https://gateway.example"+githubConfirmPath, strings.NewReader(form.Encode()))
 	second.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	second.AddCookie(approvalCookie)
 	secondResp := httptest.NewRecorder()
 	router.ServeHTTP(secondResp, second)
 	require.Equal(t, http.StatusSeeOther, secondResp.Code)
@@ -246,12 +223,12 @@ func authErrorForTest() error {
 
 func TestGitHubApprovalExpiration(t *testing.T) {
 	var store githubAuthorizationStore
-	id := store.issue(githubAuthorization{browser: "test-browser"})
+	id := store.issue(githubAuthorization{})
 	flow := store.pending[id]
 	flow.expiresAt = time.Now().Add(-time.Second)
 	store.pending[id] = flow
-	_, ok := store.consume(id, flow.browser, false)
+	_, ok := store.consume(id, false)
 	assert.False(t, ok)
-	store.issue(githubAuthorization{browser: flow.browser})
+	store.issue(githubAuthorization{})
 	assert.NotContains(t, store.pending, id)
 }

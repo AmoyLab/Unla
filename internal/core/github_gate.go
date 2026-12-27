@@ -2,7 +2,6 @@ package core
 
 import (
 	"crypto/rand"
-	"crypto/subtle"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,15 +15,13 @@ import (
 )
 
 const (
-	githubBrowserCookiePrefix = "unla_github_authorization_"
-	githubConfirmPath         = "/authorize/github/confirm"
-	githubFlowTTL             = 10 * time.Minute
-	maxGitHubFlows            = 1024
+	githubConfirmPath = "/authorize/github/confirm"
+	githubFlowTTL     = 10 * time.Minute
+	maxGitHubFlows    = 1024
 )
 
 type githubAuthorization struct {
 	params    url.Values
-	browser   string
 	login     string
 	expiresAt time.Time
 }
@@ -57,7 +54,7 @@ func (s *githubAuthorizationStore) issue(flow githubAuthorization) string {
 	return state
 }
 
-func (s *githubAuthorizationStore) inspect(state, browser string, confirmation bool) (githubAuthorization, error) {
+func (s *githubAuthorizationStore) inspect(state string, confirmation bool) (githubAuthorization, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -72,14 +69,11 @@ func (s *githubAuthorizationStore) inspect(state, browser string, confirmation b
 	if (flow.login != "") != confirmation {
 		return githubAuthorization{}, errorx.ErrAuthorizationFlowExpired
 	}
-	if subtle.ConstantTimeCompare([]byte(flow.browser), []byte(browser)) != 1 {
-		return githubAuthorization{}, errorx.ErrBrowserCookieMismatch
-	}
 	return flow, nil
 }
 
-func (s *githubAuthorizationStore) consume(state, browser string, confirmation bool) (githubAuthorization, bool) {
-	flow, err := s.inspect(state, browser, confirmation)
+func (s *githubAuthorizationStore) consume(state string, confirmation bool) (githubAuthorization, bool) {
+	flow, err := s.inspect(state, confirmation)
 	if err != nil {
 		return githubAuthorization{}, false
 	}
@@ -88,7 +82,7 @@ func (s *githubAuthorizationStore) consume(state, browser string, confirmation b
 	// Re-check under the write lock before deleting, preventing a concurrent
 	// submission from consuming a flow twice.
 	current, ok := s.pending[state]
-	if !ok || current.browser != flow.browser || current.login != flow.login {
+	if !ok || current.login != flow.login {
 		return githubAuthorization{}, false
 	}
 	delete(s.pending, state)
@@ -99,18 +93,6 @@ func (s *Server) logGitHubApprovalFailure(reason string) {
 	if s.logger != nil {
 		s.logger.Warn("github gateway authorization failed", zap.String("reason", reason))
 	}
-}
-
-func setGitHubBrowserCookie(c *gin.Context, state, browser string, maxAge int) {
-	http.SetCookie(c.Writer, &http.Cookie{
-		Name:     githubBrowserCookiePrefix + state,
-		Value:    browser,
-		Path:     "/authorize/github",
-		MaxAge:   maxAge,
-		HttpOnly: true,
-		Secure:   c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https",
-		SameSite: http.SameSiteLaxMode,
-	})
 }
 
 func (s *Server) startGitHubAuthorization(c *gin.Context) {
@@ -157,14 +139,14 @@ func (s *Server) startGitHubAuthorization(c *gin.Context) {
 		return
 	}
 
-	// Use a separate browser secret for each authorization attempt.
-	browser := rand.Text()
-	state := s.githubAuthorizations.issue(githubAuthorization{params: params, browser: browser})
+	// state itself is the authorization-flow credential. It is generated with
+	// cryptographically secure randomness and is carried through GitHub and the
+	// approval form, so no browser cookie binding is needed for embedded clients.
+	state := s.githubAuthorizations.issue(githubAuthorization{params: params})
 	if state == "" {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "temporarily_unavailable"})
 		return
 	}
-	setGitHubBrowserCookie(c, state, browser, int(githubFlowTTL.Seconds()))
 	c.Header("Cache-Control", "no-store")
 	c.Redirect(http.StatusFound, gh.GetAuthURL(state))
 }
@@ -177,7 +159,6 @@ func (s *Server) handleGitHubAuthorizeCallback(c *gin.Context) {
 	gh := s.auth.GetGitHubOAuth()
 	code := c.Query("code")
 	state := c.Query("state")
-	browser, err := c.Cookie(githubBrowserCookiePrefix + state)
 	if gh == nil {
 		s.logGitHubApprovalFailure("github_provider_unavailable")
 		s.sendOAuthError(c, errorx.ErrInvalidRequest)
@@ -188,12 +169,7 @@ func (s *Server) handleGitHubAuthorizeCallback(c *gin.Context) {
 		s.sendOAuthError(c, errorx.ErrInvalidRequest)
 		return
 	}
-	if err != nil {
-		s.logGitHubApprovalFailure("browser_cookie_missing")
-		s.sendOAuthError(c, errorx.ErrBrowserCookieMissing)
-		return
-	}
-	flow, err := s.githubAuthorizations.inspect(state, browser, false)
+	flow, err := s.githubAuthorizations.inspect(state, false)
 	if err != nil {
 		s.logGitHubApprovalFailure(errorx.ConvertToOAuth2Error(err).ErrorCode)
 		s.sendOAuthError(c, err)
@@ -223,21 +199,18 @@ func (s *Server) handleGitHubAuthorizeCallback(c *gin.Context) {
 	}
 
 	flow.login = user.Username
-	flow.browser = rand.Text()
 	// The GitHub callback has passed identity checks. Consume the initial
-	// browser flow only now; failures before this point remain retryable.
-	if _, err := s.githubAuthorizations.consume(state, browser, false); err == false {
+	// state only now; failures before this point remain retryable.
+	if _, ok := s.githubAuthorizations.consume(state, false); !ok {
 		s.logGitHubApprovalFailure("authorization_flow_consume_failed")
 		s.sendOAuthError(c, errorx.ErrAuthorizationFlowExpired)
 		return
 	}
-	setGitHubBrowserCookie(c, state, "", -1)
 	confirmation := s.githubAuthorizations.issue(flow)
 	if confirmation == "" {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "temporarily_unavailable"})
 		return
 	}
-	setGitHubBrowserCookie(c, confirmation, flow.browser, int(githubFlowTTL.Seconds()))
 	c.Header("Cache-Control", "no-store")
 	c.Header("Referrer-Policy", "no-referrer")
 	c.Header("Content-Security-Policy", "frame-ancestors 'none'; form-action 'self'")
@@ -266,19 +239,12 @@ func (s *Server) handleGitHubAuthorizeConfirm(c *gin.Context) {
 		s.sendOAuthError(c, errorx.ErrAuthorizationFlowExpired)
 		return
 	}
-	browser, err := c.Cookie(githubBrowserCookiePrefix + state)
-	if err != nil {
-		s.logGitHubApprovalFailure("browser_cookie_missing")
-		s.sendOAuthError(c, errorx.ErrBrowserCookieMissing)
-		return
-	}
-
 	// Inspect but do not consume yet. If Authorize fails (for example, a
 	// missing/invalid PKCE parameter), the approval page can be retried and
 	// the server does not force the user through GitHub again.
 	s.githubConfirmMu.Lock()
 	defer s.githubConfirmMu.Unlock()
-	flow, err := s.githubAuthorizations.inspect(state, browser, true)
+	flow, err := s.githubAuthorizations.inspect(state, true)
 	if err != nil {
 		s.logGitHubApprovalFailure(errorx.ConvertToOAuth2Error(err).ErrorCode)
 		s.sendOAuthError(c, err)
@@ -308,13 +274,11 @@ func (s *Server) handleGitHubAuthorizeConfirm(c *gin.Context) {
 
 	// Consume only after all validation and code issuance succeeds. This is
 	// the single point that makes a successful approval non-replayable.
-	if _, ok := s.githubAuthorizations.consume(state, browser, true); !ok {
+	if _, ok := s.githubAuthorizations.consume(state, true); !ok {
 		s.logGitHubApprovalFailure("authorization_flow_consume_failed")
 		s.sendOAuthError(c, errorx.ErrAuthorizationFlowExpired)
 		return
 	}
-	setGitHubBrowserCookie(c, state, "", -1)
-
 	q := redirect.Query()
 	q.Set("code", resp.Code)
 	if resp.State != "" {
