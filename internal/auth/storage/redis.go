@@ -54,6 +54,8 @@ const (
 	clientPrefix            = "oauth:client:"
 	authorizationCodePrefix = "oauth:code:"
 	tokenPrefix             = "oauth:token:"
+	refreshPrefix           = "oauth:refresh:"
+	usedRefreshPrefix       = "oauth:used-refresh:"
 )
 
 // GetClient retrieves a client by ID
@@ -175,13 +177,68 @@ func (s *RedisStorage) DeleteAuthorizationCode(ctx context.Context, code string)
 	return nil
 }
 
+// RedeemAuthorizationCode marks the code redeemed and stores the token it
+// issued. Codes stay retrievable after redemption so reuse can be detected and
+// the tokens they issued revoked (RFC 6749 §4.1.2).
 func (s *RedisStorage) RedeemAuthorizationCode(ctx context.Context, code string, token *Token) error {
-	// The existing code and token keys may occupy different Redis Cluster slots.
-	// Claim the code before writing the token so only one request can redeem it.
-	if err := s.DeleteAuthorizationCode(ctx, code); err != nil {
+	data, err := s.client.Get(ctx, authorizationCodePrefix+code).Bytes()
+	if err != nil {
+		if err == redis.Nil {
+			return errorx.ErrInvalidGrant
+		}
+		return err
+	}
+
+	var authCode AuthorizationCode
+	if err := json.Unmarshal(data, &authCode); err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	if authCode.ExpiresAt <= now {
+		s.client.Del(ctx, authorizationCodePrefix+code)
+		return errorx.ErrAuthorizationCodeExpired
+	}
+	if authCode.Redeemed {
+		return errorx.ErrAuthorizationCodeReused
+	}
+
+	// Keep the code around (flagged as redeemed) until it expires naturally.
+	authCode.Redeemed = true
+	updated, err := json.Marshal(authCode)
+	if err != nil {
+		return err
+	}
+	ttl := time.Duration(authCode.ExpiresAt-now) * time.Second
+	if err := s.client.Set(ctx, authorizationCodePrefix+code, updated, ttl).Err(); err != nil {
 		return err
 	}
 	return s.SaveToken(ctx, token)
+}
+
+// DeleteTokensByAuthorizationCode revokes every token issued from the code.
+func (s *RedisStorage) DeleteTokensByAuthorizationCode(ctx context.Context, code string) error {
+	iter := s.client.Scan(ctx, 0, tokenPrefix+"*", 0).Iterator()
+	for iter.Next(ctx) {
+		key := iter.Val()
+		data, err := s.client.Get(ctx, key).Bytes()
+		if err != nil {
+			continue
+		}
+
+		var token Token
+		if err := json.Unmarshal(data, &token); err != nil {
+			continue
+		}
+
+		if token.AuthorizationCode == code {
+			s.client.Del(ctx, key)
+			if token.RefreshToken != "" {
+				s.client.Del(ctx, refreshPrefix+token.RefreshToken)
+			}
+		}
+	}
+
+	return iter.Err()
 }
 
 // SaveToken saves a token
@@ -254,8 +311,74 @@ func (s *RedisStorage) DeleteTokensByClientID(ctx context.Context, clientID stri
 
 		if token.ClientID == clientID {
 			s.client.Del(ctx, key)
+			if token.RefreshToken != "" {
+				s.client.Del(ctx, refreshPrefix+token.RefreshToken)
+			}
 		}
 	}
 
 	return iter.Err()
+}
+
+// RotateRefreshToken consumes an active refresh token and stores the successor
+// minted by rotate. Replaying an already-consumed refresh token revokes the
+// owning client's whole token chain.
+//
+// Note: the consume/mark-used steps span multiple keys and are therefore not
+// atomic under Redis Cluster; a concurrent replay race could slip through.
+func (s *RedisStorage) RotateRefreshToken(ctx context.Context, oldRefreshToken string, rotate func(old *Token) (*Token, error)) error {
+	data, err := s.client.Get(ctx, refreshPrefix+oldRefreshToken).Bytes()
+	switch {
+	case err == redis.Nil:
+		// Not an active refresh token — was it already consumed (replay)?
+		usedData, usedErr := s.client.Get(ctx, usedRefreshPrefix+oldRefreshToken).Bytes()
+		if usedErr == nil {
+			var used UsedRefreshToken
+			if err := json.Unmarshal(usedData, &used); err == nil {
+				s.DeleteTokensByClientID(ctx, used.ClientID)
+				return errorx.ErrRefreshTokenReplay
+			}
+		}
+		return errorx.ErrInvalidGrant
+	case err != nil:
+		return err
+	}
+
+	var old Token
+	if err := json.Unmarshal(data, &old); err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	if old.ExpiresAt < now {
+		s.client.Del(ctx, refreshPrefix+oldRefreshToken)
+		return errorx.ErrInvalidGrant
+	}
+
+	newToken, err := rotate(&old)
+	if err != nil {
+		return err
+	}
+
+	if err := s.SaveToken(ctx, newToken); err != nil {
+		return err
+	}
+
+	// Mark the old refresh token as consumed so replays revoke the chain.
+	used, err := json.Marshal(UsedRefreshToken{ClientID: old.ClientID, ExpiresAt: old.ExpiresAt})
+	if err != nil {
+		return err
+	}
+	ttl := time.Duration(old.ExpiresAt-now) * time.Second
+	s.client.Set(ctx, usedRefreshPrefix+oldRefreshToken, used, ttl)
+	s.client.Del(ctx, refreshPrefix+oldRefreshToken)
+
+	if newToken.RefreshToken != "" {
+		newData, err := json.Marshal(newToken)
+		if err != nil {
+			return err
+		}
+		newTTL := time.Duration(newToken.ExpiresAt-now) * time.Second
+		s.client.Set(ctx, refreshPrefix+newToken.RefreshToken, newData, newTTL)
+	}
+	return nil
 }

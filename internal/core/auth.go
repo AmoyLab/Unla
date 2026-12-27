@@ -84,6 +84,8 @@ func (s *Server) handleOAuthAuthorize(c *gin.Context) {
 		state = c.PostForm("state")
 		responseType = c.PostForm("response_type")
 		scope = c.PostForm("scope")
+		codeChallenge := c.PostForm("code_challenge")
+		codeChallengeMethod := c.PostForm("code_challenge_method")
 
 		// Set query parameters for the OAuth service
 		q := c.Request.URL.Query()
@@ -92,6 +94,8 @@ func (s *Server) handleOAuthAuthorize(c *gin.Context) {
 		q.Set("state", state)
 		q.Set("response_type", responseType)
 		q.Set("scope", scope)
+		q.Set("code_challenge", codeChallenge)
+		q.Set("code_challenge_method", codeChallengeMethod)
 		c.Request.URL.RawQuery = q.Encode()
 
 		resp, err := s.auth.Authorize(c.Request.Context(), c.Request)

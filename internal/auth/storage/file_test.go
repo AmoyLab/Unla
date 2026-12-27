@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -231,7 +232,7 @@ func TestFileStorageRedeemAuthorizationCode(t *testing.T) {
 		if err := <-results; err == nil {
 			successes++
 		} else {
-			require.ErrorIs(t, err, errorx.ErrInvalidGrant)
+			require.True(t, errors.Is(err, errorx.ErrInvalidGrant) || errors.Is(err, errorx.ErrAuthorizationCodeReused))
 		}
 	}
 	require.Equal(t, 1, successes)
@@ -239,6 +240,49 @@ func TestFileStorageRedeemAuthorizationCode(t *testing.T) {
 	require.NoError(t, err)
 	state, err := reloaded.load()
 	require.NoError(t, err)
-	require.Empty(t, state.AuthorizationCodes)
+	// Redeemed codes are retained (flagged) so reuse can be detected later.
+	require.Len(t, state.AuthorizationCodes, 1)
+	require.True(t, state.AuthorizationCodes["code"].Redeemed)
 	require.Len(t, state.Tokens, 1)
+}
+
+// Rotation state (refresh index + used tokens) must survive a reload so that
+// replay detection keeps working across process restarts.
+func TestFileStorage_RotateRefreshToken_Persisted(t *testing.T) {
+	s, path := newTestFileStorage(t)
+	ctx := context.Background()
+	expires := time.Now().Add(time.Hour).Unix()
+
+	require.NoError(t, s.SaveToken(ctx, &Token{
+		AccessToken:  "at-1",
+		TokenType:    "Bearer",
+		RefreshToken: "rt-1",
+		ClientID:     "cli",
+		ExpiresAt:    expires,
+	}))
+
+	var successor *Token
+	require.NoError(t, s.RotateRefreshToken(ctx, "rt-1", func(old *Token) (*Token, error) {
+		require.Equal(t, "at-1", old.AccessToken)
+		successor = &Token{
+			AccessToken:  "at-2",
+			TokenType:    "Bearer",
+			RefreshToken: "rt-2",
+			ClientID:     old.ClientID,
+			Scope:        old.Scope,
+			ExpiresAt:    expires,
+		}
+		return successor, nil
+	}))
+
+	// Reload from disk and replay rt-1: chain must be revoked.
+	reloaded, err := NewFileStorage(path)
+	require.NoError(t, err)
+	err = reloaded.RotateRefreshToken(ctx, "rt-1", func(old *Token) (*Token, error) {
+		t.Fatal("rotation callback must not run on replay")
+		return nil, nil
+	})
+	require.ErrorIs(t, err, errorx.ErrRefreshTokenReplay)
+	_, err = reloaded.GetToken(ctx, "at-2")
+	require.ErrorIs(t, err, errorx.ErrInvalidGrant)
 }

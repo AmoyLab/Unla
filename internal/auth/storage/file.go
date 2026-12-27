@@ -19,10 +19,21 @@ type FileStorage struct {
 	path string
 }
 
+// UsedRefreshToken remembers a consumed refresh token so replays can be
+// detected and the owning client's token chain revoked.
+type UsedRefreshToken struct {
+	ClientID  string `json:"client_id"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
 type fileState struct {
 	Clients            map[string]*Client            `json:"clients"`
 	AuthorizationCodes map[string]*AuthorizationCode `json:"authorization_codes"`
 	Tokens             map[string]*Token             `json:"tokens"`
+	// RefreshIndex maps active refresh tokens to their token record key.
+	RefreshIndex map[string]string `json:"refresh_index,omitempty"`
+	// UsedRefreshTokens remembers consumed refresh tokens for replay detection.
+	UsedRefreshTokens map[string]*UsedRefreshToken `json:"used_refresh_tokens,omitempty"`
 }
 
 func NewFileStorage(path string) (*FileStorage, error) {
@@ -56,6 +67,12 @@ func (s *FileStorage) load() (*fileState, error) {
 	}
 	if state.Tokens == nil {
 		state.Tokens = make(map[string]*Token)
+	}
+	if state.RefreshIndex == nil {
+		state.RefreshIndex = make(map[string]string)
+	}
+	if state.UsedRefreshTokens == nil {
+		state.UsedRefreshTokens = make(map[string]*UsedRefreshToken)
 	}
 	return &state, nil
 }
@@ -93,7 +110,18 @@ func (s *FileStorage) update(ctx context.Context, mutate func(*fileState) error)
 	}
 	for id, token := range state.Tokens {
 		if token == nil || token.ExpiresAt <= now {
-			delete(state.Tokens, id)
+			state.removeToken(id, token)
+		}
+	}
+	for id, used := range state.UsedRefreshTokens {
+		if used == nil || used.ExpiresAt <= now {
+			delete(state.UsedRefreshTokens, id)
+		}
+	}
+	// Drop refresh index entries whose token record vanished.
+	for rt, at := range state.RefreshIndex {
+		if _, ok := state.Tokens[at]; !ok {
+			delete(state.RefreshIndex, rt)
 		}
 	}
 	return s.persist(dir, state)
@@ -206,13 +234,32 @@ func (s *FileStorage) DeleteAuthorizationCode(ctx context.Context, code string) 
 	})
 }
 
+// RedeemAuthorizationCode atomically marks the code redeemed and stores the
+// token it issued. A second redemption is rejected. Codes stay retrievable
+// after redemption so reuse can be detected and the tokens they issued revoked.
 func (s *FileStorage) RedeemAuthorizationCode(ctx context.Context, code string, token *Token) error {
 	return s.update(ctx, func(state *fileState) error {
-		if _, err := state.authorizationCode(code); err != nil {
+		authCode, err := state.authorizationCode(code)
+		if err != nil {
 			return err
 		}
-		delete(state.AuthorizationCodes, code)
+		if authCode.Redeemed {
+			return errorx.ErrAuthorizationCodeReused
+		}
+		authCode.Redeemed = true
 		state.saveToken(token)
+		return nil
+	})
+}
+
+// DeleteTokensByAuthorizationCode revokes every token issued from the code.
+func (s *FileStorage) DeleteTokensByAuthorizationCode(ctx context.Context, code string) error {
+	return s.update(ctx, func(state *fileState) error {
+		for id, token := range state.Tokens {
+			if token != nil && token.AuthorizationCode == code {
+				state.removeToken(id, token)
+			}
+		}
 		return nil
 	})
 }
@@ -228,6 +275,17 @@ func (s *fileState) saveToken(token *Token) {
 	saved := *token
 	saved.CreatedAt = time.Now().Unix()
 	s.Tokens[token.AccessToken] = &saved
+	if token.RefreshToken != "" {
+		s.RefreshIndex[token.RefreshToken] = token.AccessToken
+	}
+}
+
+// removeToken deletes a token record and its refresh index entries.
+func (s *fileState) removeToken(tokenID string, token *Token) {
+	delete(s.Tokens, tokenID)
+	if token != nil && token.RefreshToken != "" && s.RefreshIndex[token.RefreshToken] == tokenID {
+		delete(s.RefreshIndex, token.RefreshToken)
+	}
 }
 
 func (s *FileStorage) GetToken(_ context.Context, accessToken string) (*Token, error) {
@@ -259,9 +317,61 @@ func (s *FileStorage) DeleteTokensByClientID(ctx context.Context, clientID strin
 	return s.update(ctx, func(state *fileState) error {
 		for id, token := range state.Tokens {
 			if token != nil && token.ClientID == clientID {
-				delete(state.Tokens, id)
+				state.removeToken(id, token)
 			}
 		}
 		return nil
+	})
+}
+
+// RotateRefreshToken atomically consumes an active refresh token and stores
+// the successor minted by rotate. Replaying an already-consumed refresh token
+// revokes the owning client's whole token chain.
+func (s *FileStorage) RotateRefreshToken(ctx context.Context, oldRefreshToken string, rotate func(old *Token) (*Token, error)) error {
+	// Replay detection runs in its own committed update so the chain
+	// revocation persists even though the call reports an error (update
+	// only persists successful mutations).
+	replayed := false
+	if err := s.update(ctx, func(state *fileState) error {
+		entry, ok := state.UsedRefreshTokens[oldRefreshToken]
+		if !ok {
+			return nil
+		}
+		for id, token := range state.Tokens {
+			if token != nil && token.ClientID == entry.ClientID {
+				state.removeToken(id, token)
+			}
+		}
+		replayed = true
+		return nil // commit the revocation first
+	}); err != nil {
+		return err
+	}
+	if replayed {
+		return errorx.ErrRefreshTokenReplay
+	}
+
+	return s.update(ctx, func(state *fileState) error {
+		if oldAccessToken, ok := state.RefreshIndex[oldRefreshToken]; ok {
+			old, exists := state.Tokens[oldAccessToken]
+			if !exists || old.ExpiresAt < time.Now().Unix() {
+				state.removeToken(oldAccessToken, old)
+				delete(state.RefreshIndex, oldRefreshToken)
+				return errorx.ErrInvalidGrant
+			}
+			newToken, err := rotate(old)
+			if err != nil {
+				return err
+			}
+			state.removeToken(oldAccessToken, old)
+			state.UsedRefreshTokens[oldRefreshToken] = &UsedRefreshToken{
+				ClientID:  old.ClientID,
+				ExpiresAt: old.ExpiresAt,
+			}
+			state.saveToken(newToken)
+			return nil
+		}
+
+		return errorx.ErrInvalidGrant
 	})
 }

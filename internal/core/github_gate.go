@@ -102,9 +102,8 @@ func (s *Server) startGitHubAuthorization(c *gin.Context) {
 		s.sendOAuthError(c, errorx.ErrInvalidRequest)
 		return
 	}
-	if params.Get("code_challenge") != "" && params.Get("code_challenge_method") == "" {
-		params.Set("code_challenge_method", "plain")
-	}
+	// No "plain" fallback: Authorize only accepts S256, and a challenge
+	// without an explicit method would otherwise be misread.
 
 	// Use a separate browser secret for each authorization attempt.
 	browser := rand.Text()

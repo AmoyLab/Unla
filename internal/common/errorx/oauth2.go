@@ -92,6 +92,19 @@ var (
 		HTTPStatus: http.StatusBadRequest,
 	}
 
+	ErrRefreshTokenReplay = &OAuth2Error{
+		ErrorType:        "invalid_grant",
+		ErrorCode:        "refresh_token_replay",
+		ErrorDescription: "refresh token was already used; token chain revoked",
+		HTTPStatus:       http.StatusBadRequest,
+	}
+
+	ErrAuthorizationCodeReused = &OAuth2Error{
+		ErrorType:  "invalid_grant",
+		ErrorCode:  "code_reused",
+		HTTPStatus: http.StatusBadRequest,
+	}
+
 	ErrOAuth2NotEnabled = &OAuth2Error{
 		ErrorType:  "invalid_request",
 		ErrorCode:  "oauth2_not_enabled",

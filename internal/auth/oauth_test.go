@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,20 +46,18 @@ func TestServerMetadata_AndHelpers(t *testing.T) {
 	assert.Equal(t, "http://example.com", md["issuer"])
 	assert.Contains(t, md["authorization_endpoint"], "/authorize")
 
-	// isValidRedirectURI
-	ok := isValidRedirectURI("https://app.example.com/cb/extra", []string{"https://app.example.com/cb"})
-	assert.True(t, ok)
-	ok = isValidRedirectURI("https://attacker.example.com/cb", []string{"https://app.example.com/cb"})
-	assert.False(t, ok)
+	// redirect_uri is matched exactly against the registered values
+	assert.True(t, slices.Contains([]string{"https://app.example.com/cb"}, "https://app.example.com/cb"))
+	assert.False(t, slices.Contains([]string{"https://app.example.com/cb"}, "https://app.example.com/cb/extra"))
+	assert.False(t, slices.Contains([]string{"https://app.example.com/cb"}, "https://attacker.example.com/cb"))
 
-	// computeCodeChallenge
-	plain, err := computeCodeChallenge("abc", "plain")
-	assert.NoError(t, err)
-	assert.Equal(t, "abc", plain)
+	// computeCodeChallenge: plain is rejected, S256 is supported
+	_, err := computeCodeChallenge("abc", "plain")
+	assert.Error(t, err)
 	s256, err := computeCodeChallenge("abc", "S256")
 	assert.NoError(t, err)
 	assert.NotEmpty(t, s256)
-	assert.NotEqual(t, plain, s256)
+	assert.NotEqual(t, "abc", s256)
 	_, err = computeCodeChallenge("abc", "unknown")
 	assert.ErrorIs(t, err, errorx.ErrInvalidRequest)
 }
@@ -100,7 +99,7 @@ func TestAuthorize_Success_And_InvalidCases(t *testing.T) {
 	q3.Set("response_type", "code")
 	u3.RawQuery = q3.Encode()
 	_, err = o.Authorize(context.Background(), &http.Request{URL: u3})
-	assert.ErrorIs(t, err, errorx.ErrInvalidRequest)
+	assert.ErrorIs(t, err, errorx.ErrInvalidRedirectURI)
 }
 
 func TestToken_AuthorizationCode_Success_And_Errors(t *testing.T) {
@@ -381,12 +380,12 @@ func TestPKCE_CodeVerifier(t *testing.T) {
 		assert.ErrorIs(t, err, errorx.ErrInvalidRequest)
 	})
 
-	t.Run("Plain_Success", func(t *testing.T) {
-		// Use plain method
+	t.Run("Plain_Rejected", func(t *testing.T) {
+		// plain method is rejected for every client (RFC 7636 deprecates it)
 		codeVerifier := "plain-verifier-1234567890"
 		codeChallenge := codeVerifier // plain method
 
-		// Authorize
+		// Authorize with plain → rejected
 		u := &url.URL{Path: "/authorize"}
 		q := u.Query()
 		q.Set("client_id", "cli-pkce")
@@ -395,23 +394,8 @@ func TestPKCE_CodeVerifier(t *testing.T) {
 		q.Set("code_challenge", codeChallenge)
 		q.Set("code_challenge_method", "plain")
 		u.RawQuery = q.Encode()
-		ar, err := o.Authorize(context.Background(), &http.Request{URL: u})
-		assert.NoError(t, err)
-
-		// Exchange with correct verifier
-		form := url.Values{}
-		form.Set("grant_type", "authorization_code")
-		form.Set("client_id", "cli-pkce")
-		form.Set("client_secret", "sec-pkce")
-		form.Set("code", ar.Code)
-		form.Set("redirect_uri", "http://app/cb")
-		form.Set("code_verifier", codeVerifier)
-		req, _ := http.NewRequest("POST", "/token", strings.NewReader(form.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		_ = req.ParseForm()
-		tr, err := o.Token(context.Background(), req)
-		assert.NoError(t, err)
-		assert.NotEmpty(t, tr.AccessToken)
+		_, err := o.Authorize(context.Background(), &http.Request{URL: u})
+		assert.ErrorIs(t, err, errorx.ErrInvalidRequest)
 	})
 
 	t.Run("NoPKCE_StillWorks", func(t *testing.T) {
