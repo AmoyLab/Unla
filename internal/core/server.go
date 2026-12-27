@@ -261,6 +261,7 @@ func (s *Server) handleRoot(c *gin.Context) {
 		zap.String("remote_addr", c.Request.RemoteAddr))
 
 	// Check auth configuration. Unknown modes fail closed rather than silently disabling auth.
+	canonicalPrefix := s.state.ResolvePrefix(prefix)
 	authCfg := s.state.GetAuth(prefix)
 	if authCfg != nil {
 		valid := false
@@ -272,7 +273,7 @@ func (s *Server) handleRoot(c *gin.Context) {
 				c.Header("WWW-Authenticate", bearerChallenge(metadataURL))
 			}
 		case cnst.AuthModeBearer:
-			_, valid = validateStaticBearerToken(c.Request, authCfg, prefix, time.Now())
+			_, valid = validateStaticBearerToken(c.Request, authCfg, canonicalPrefix, time.Now())
 			if !valid {
 				c.Header("WWW-Authenticate", staticBearerChallenge())
 			}
