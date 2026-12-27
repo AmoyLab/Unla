@@ -260,13 +260,27 @@ func (s *Server) handleRoot(c *gin.Context) {
 		zap.String("endpoint", endpoint),
 		zap.String("remote_addr", c.Request.RemoteAddr))
 
-	// Check auth configuration
-	auth := s.state.GetAuth(prefix)
-	if auth != nil && auth.Mode == cnst.AuthModeOAuth2 {
-		// Validate access token
-		if !s.isValidAccessToken(c.Request, prefix) {
-			metadataURL := requestBaseURL(c.Request) + "/.well-known/oauth-protected-resource" + path
-			c.Header("WWW-Authenticate", bearerChallenge(metadataURL))
+	// Check auth configuration. Unknown modes fail closed rather than silently disabling auth.
+	authCfg := s.state.GetAuth(prefix)
+	if authCfg != nil {
+		valid := false
+		switch authCfg.Mode {
+		case cnst.AuthModeOAuth2:
+			valid = s.isValidAccessToken(c.Request, prefix)
+			if !valid {
+				metadataURL := requestBaseURL(c.Request) + "/.well-known/oauth-protected-resource" + path
+				c.Header("WWW-Authenticate", bearerChallenge(metadataURL))
+			}
+		case cnst.AuthModeBearer:
+			_, valid = validateStaticBearerToken(c.Request, authCfg, prefix, time.Now())
+			if !valid {
+				c.Header("WWW-Authenticate", staticBearerChallenge())
+			}
+		default:
+			s.logger.Error("unsupported router auth mode", zap.String("prefix", prefix), zap.String("mode", string(authCfg.Mode)))
+			c.Header("WWW-Authenticate", staticBearerChallenge())
+		}
+		if !valid {
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"error":             "invalid_token",
 				"error_description": "Missing or invalid access token",

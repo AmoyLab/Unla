@@ -1,10 +1,17 @@
 package core
 
 import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
+
+	"github.com/amoylab/unla/internal/common/cnst"
+	"github.com/amoylab/unla/internal/common/config"
 
 	"github.com/amoylab/unla/internal/common/errorx"
 	"github.com/gin-gonic/gin"
@@ -25,6 +32,37 @@ func requestBaseURL(r *http.Request) string {
 // so they can discover authorization_servers without hardcoding paths.
 func bearerChallenge(metadataURL string) string {
 	return fmt.Sprintf(`Bearer realm="OAuth", resource_metadata="%s", error="invalid_token", error_description="Missing or invalid access token"`, metadataURL)
+}
+
+func staticBearerChallenge() string {
+	return `Bearer realm="Unla MCP", error="invalid_token"`
+}
+
+func bearerTokenFromRequest(r *http.Request) (string, bool) {
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" {
+		return "", false
+	}
+	return parts[1], true
+}
+
+func validateStaticBearerToken(r *http.Request, authCfg *config.Auth, prefix string, now time.Time) (string, bool) {
+	token, ok := bearerTokenFromRequest(r)
+	if !ok || authCfg == nil || authCfg.Mode != cnst.AuthModeBearer {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(token))
+	computed := "sha256:" + hex.EncodeToString(sum[:])
+	matchedID := ""
+	for _, item := range authCfg.Tokens {
+		validPrefix := item.Prefix == prefix
+		validHash := subtle.ConstantTimeCompare([]byte(item.TokenHash), []byte(computed)) == 1
+		validExpiry := item.ExpiresAt == nil || item.ExpiresAt.After(now)
+		if validPrefix && validHash && validExpiry {
+			matchedID = item.ID
+		}
+	}
+	return matchedID, matchedID != ""
 }
 
 // handleOAuthServerMetadata handles the OAuth server metadata endpoint
@@ -172,18 +210,11 @@ func (s *Server) sendOAuthError(c *gin.Context, err error) {
 	})
 }
 
-// isValidAccessToken checks if the request has a valid Bearer token
+// isValidAccessToken checks if an OAuth Bearer token is valid.
 func (s *Server) isValidAccessToken(r *http.Request, prefix ...string) bool {
-	auth := r.Header.Get("Authorization")
-	if auth == "" {
+	token, ok := bearerTokenFromRequest(r)
+	if !ok {
 		return false
 	}
-	parts := strings.Split(auth, " ")
-	if len(parts) != 2 || parts[0] != "Bearer" || parts[1] == "" {
-		return false
-	}
-
-	// Validate token using auth service
-	err := s.auth.ValidateToken(r.Context(), parts[1], prefix...)
-	return err == nil
+	return s.auth.ValidateToken(r.Context(), token, prefix...) == nil
 }

@@ -124,7 +124,17 @@ type (
 
 	// Auth represents authentication configuration
 	Auth struct {
-		Mode cnst.AuthMode `json:"mode" yaml:"mode"`
+		Mode   cnst.AuthMode `json:"mode" yaml:"mode"`
+		Tokens []BearerToken `json:"tokens,omitempty" yaml:"tokens,omitempty"`
+	}
+
+	BearerToken struct {
+		ID        string     `json:"id" yaml:"id"`
+		Name      string     `json:"name" yaml:"name"`
+		Prefix    string     `json:"prefix" yaml:"prefix"`
+		TokenHash string     `json:"tokenHash" yaml:"tokenHash"`
+		CreatedAt time.Time  `json:"createdAt" yaml:"createdAt"`
+		ExpiresAt *time.Time `json:"expiresAt,omitempty" yaml:"expiresAt,omitempty"`
 	}
 
 	PromptConfig struct {

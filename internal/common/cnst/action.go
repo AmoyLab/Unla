@@ -18,4 +18,5 @@ type AuthMode string
 
 const (
 	AuthModeOAuth2 AuthMode = "oauth2"
+	AuthModeBearer AuthMode = "bearer"
 )

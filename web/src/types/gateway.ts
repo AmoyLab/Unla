@@ -69,7 +69,17 @@ export interface RouterConfig {
 }
 
 export interface AuthConfig {
-  mode: string;
+  mode: 'oauth2' | 'bearer' | string;
+  tokens?: BearerToken[];
+}
+
+export interface BearerToken {
+  id: string;
+  name: string;
+  prefix: string;
+  tokenHash: string;
+  createdAt: string;
+  expiresAt?: string | null;
 }
 
 export interface CORSConfig {

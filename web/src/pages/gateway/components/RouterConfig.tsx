@@ -1,5 +1,6 @@
-import { Input, Select, SelectItem, Button, Switch, Chip, Accordion, AccordionItem } from "@heroui/react";
+import { Input, Select, SelectItem, Button, Switch, Chip, Accordion, AccordionItem, Modal, ModalContent, ModalHeader, ModalBody, ModalFooter } from "@heroui/react";
 import { useState } from "react";
+import type { BearerToken } from '@/types/gateway';
 import { useTranslation } from 'react-i18next';
 
 import LocalIcon from '@/components/LocalIcon';
@@ -24,12 +25,51 @@ export function RouterConfig({
   const [originInput, setOriginInput] = useState("");
   const [headerInput, setHeaderInput] = useState("");
   const [exposeHeaderInput, setExposeHeaderInput] = useState("");
+  const [tokenName, setTokenName] = useState("");
+  const [tokenExpiresAt, setTokenExpiresAt] = useState("");
+  const [revealedToken, setRevealedToken] = useState<string | null>(null);
+  const [revealedTokenCopied, setRevealedTokenCopied] = useState(false);
+
+  const canonicalPrefix = (prefix: string) => {
+    const normalized = `/${(prefix || '').replace(/^\/+/, '')}`.replace(/\/+$/, '');
+    return normalized === '' ? '/' : normalized;
+  };
+
+  const makeTokenHash = async (token: string) => {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+    return `sha256:${Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('')}`;
+  };
+
+  const newStaticToken = async (index: number) => {
+    const name = tokenName.trim();
+    if (!name) return;
+    const random = new Uint8Array(32);
+    crypto.getRandomValues(random);
+    const encoded = btoa(String.fromCharCode(...random)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const plaintext = `unla_${encoded}`;
+    const token: BearerToken = {
+      id: `tok_${crypto.randomUUID().replace(/-/g, '')}`,
+      name,
+      prefix: canonicalPrefix(routers[index].prefix),
+      tokenHash: await makeTokenHash(plaintext),
+      createdAt: new Date().toISOString(),
+      expiresAt: tokenExpiresAt ? new Date(tokenExpiresAt).toISOString() : null,
+    };
+    updateConfig({ routers: routers.map((r, i) => i === index ? { ...r, auth: { mode: 'bearer', tokens: [...(r.auth?.tokens || []), token] } } : r) });
+    setTokenName('');
+    setTokenExpiresAt('');
+    setRevealedToken(plaintext);
+    setRevealedTokenCopied(false);
+  };
 
   const updateRouter = (index: number, field: string, value: string) => {
+    const prefixChanged = field === 'prefix' && value !== routers[index].prefix;
+    if (prefixChanged && routers[index].auth?.mode === 'bearer' && (routers[index].auth?.tokens?.length || 0) > 0 && !window.confirm(t('gateway.prefix_change_confirm'))) return;
     const updatedRouters = [...routers];
     updatedRouters[index] = {
       ...updatedRouters[index],
-      [field]: value
+      [field]: value,
+      ...(prefixChanged && routers[index].auth?.mode === 'bearer' ? { auth: { ...routers[index].auth, tokens: [] } } : {})
     };
     updateConfig({ routers: updatedRouters });
   };
@@ -364,16 +404,33 @@ export function RouterConfig({
                 </div>
 
                 {router.auth && (
-                  <div className="pl-6">
+                  <div className="pl-6 space-y-4">
                     <Select
                       size="sm"
                       label={t('gateway.auth_mode')}
-                      selectedKeys={['oauth2']}
+                      selectedKeys={[router.auth.mode]}
                       aria-label={t('gateway.auth_mode')}
-                      isDisabled={true}
+                      onChange={(e) => {
+                        const mode = e.target.value;
+                        if (mode !== router.auth?.mode && (router.auth?.tokens?.length || 0) > 0 && !window.confirm(t('gateway.auth_mode_change_confirm'))) return;
+                        updateConfig({ routers: routers.map((r, i) => i === index ? { ...r, auth: mode === 'bearer' ? { mode, tokens: [] } : { mode } } : r) });
+                      }}
                     >
                       <SelectItem key="oauth2" textValue="OAuth2">OAuth2</SelectItem>
+                      <SelectItem key="bearer" textValue="Bearer Token">Bearer Token</SelectItem>
                     </Select>
+                    {router.auth.mode === 'bearer' && (
+                      <div className="space-y-3 rounded-medium border border-content2 p-3">
+                        <div className="flex justify-between items-center"><span className="font-medium">{t('gateway.static_tokens')}</span><span className="text-small text-default-500">{t('gateway.token_save_note')}</span></div>
+                        {(router.auth.tokens || []).map((token) => (
+                          <div key={token.id} className="flex items-center justify-between gap-2 rounded-small bg-content2 p-2 text-small">
+                            <div><div className="font-medium">{token.name}</div><div className="text-default-500">{token.id.slice(-8)} · {new Date(token.createdAt).toLocaleString()}</div></div>
+                            <Button size="sm" color="danger" variant="light" onPress={() => { if (window.confirm(t('gateway.revoke_token_confirm'))) updateConfig({ routers: routers.map((r, i) => i === index ? { ...r, auth: { ...r.auth!, tokens: (r.auth?.tokens || []).filter(x => x.id !== token.id) } } : r) }); }}>{t('gateway.revoke_token')}</Button>
+                          </div>
+                        ))}
+                        <div className="flex gap-2 items-end"><Input size="sm" label={t('gateway.token_name')} value={tokenName} onChange={e => setTokenName(e.target.value)} placeholder={t('gateway.token_name_placeholder')} /><Input size="sm" type="datetime-local" label={t('gateway.token_expires_at')} value={tokenExpiresAt} onChange={e => setTokenExpiresAt(e.target.value)} /><Button size="sm" color="primary" onPress={() => newStaticToken(index)} isDisabled={!tokenName.trim()}>{t('gateway.create_token')}</Button></div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -417,6 +474,19 @@ export function RouterConfig({
           {t('gateway.add_router')}
         </Button>
       </div>
+      <Modal isOpen={revealedToken !== null} onClose={() => setRevealedToken(null)}>
+        <ModalContent>
+          <ModalHeader>{t('gateway.token_created')}</ModalHeader>
+          <ModalBody>
+            <p className="text-warning">{t('gateway.token_once_warning')}</p>
+            <Input readOnly value={revealedToken || ''} />
+          </ModalBody>
+          <ModalFooter>
+            <Button color="primary" onPress={async () => { if (revealedToken) { await navigator.clipboard.writeText(revealedToken); setRevealedTokenCopied(true); } }}>{revealedTokenCopied ? t('common.copied') : t('common.copy')}</Button>
+            <Button variant="light" onPress={() => setRevealedToken(null)}>{t('common.close')}</Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
     </div>
   );
 }
