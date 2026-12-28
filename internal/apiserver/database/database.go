@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"time"
 )
 
 // Database defines the methods for database operations.
@@ -27,6 +28,10 @@ type Database interface {
 	GetUserTenants(ctx context.Context, userID uint) ([]*Tenant, error)
 	GetTenantUsers(ctx context.Context, tenantID uint) ([]*User, error)
 	DeleteUserTenants(ctx context.Context, userID uint) error
+
+	CreateAuditLog(ctx context.Context, log *AuditLog) error
+	ListAuditLogs(ctx context.Context, limit, offset int, event, result, tokenID, ip, prefix string) ([]*AuditLog, int64, error)
+	CleanupAuditLogs(ctx context.Context, before time.Time) error
 
 	Transaction(ctx context.Context, fn func(ctx context.Context) error) error
 }

@@ -78,6 +78,7 @@ type (
 		// all authorization validation has succeeded, without a double-spend
 		// race between concurrent browser submissions.
 		githubConfirmMu sync.Mutex
+		audit           *auditWriter
 
 		// Pre-parsed header lists for efficient lookup
 		ignoreHeaders   []string
@@ -122,6 +123,7 @@ func NewServer(logger *zap.Logger, port int, store storage.Store, sessionStore s
 		shutdownCh:      make(chan struct{}),
 		toolRespHandler: CreateResponseHandlerChain(),
 		auth:            a,
+		audit:           newAuditWriter(),
 	}
 
 	// Apply options
@@ -265,27 +267,51 @@ func (s *Server) handleRoot(c *gin.Context) {
 	authCfg := s.state.GetAuth(prefix)
 	if authCfg != nil {
 		valid := false
+		reason := ""
+		tokenID := ""
 		switch authCfg.Mode {
 		case cnst.AuthModeOAuth2:
-			valid = s.isValidAccessToken(c.Request, prefix)
+			token, ok := bearerTokenFromRequest(c.Request)
+			valid = ok && s.isValidAccessToken(c.Request, prefix)
+			if !ok {
+				reason = "missing_token"
+			} else if !valid {
+				reason = "oauth_invalid"
+				tokenID = tokenFingerprint(token)
+			}
 			if !valid {
-				metadataURL := requestBaseURL(c.Request) + "/.well-known/oauth-protected-resource" + path
-				c.Header("WWW-Authenticate", bearerChallenge(metadataURL))
+				c.Header("WWW-Authenticate", bearerChallenge(requestBaseURL(c.Request)+"/.well-known/oauth-protected-resource"+path))
 			}
 		case cnst.AuthModeBearer:
-			_, valid = validateStaticBearerToken(c.Request, authCfg, canonicalPrefix, time.Now())
+			token, ok := bearerTokenFromRequest(c.Request)
+			if !ok {
+				reason = "missing_token"
+			} else {
+				_, valid = validateStaticBearerToken(c.Request, authCfg, canonicalPrefix, time.Now())
+				if !valid {
+					reason = "unknown_token"
+					tokenID = tokenFingerprint(token)
+				}
+			}
 			if !valid {
 				c.Header("WWW-Authenticate", staticBearerChallenge())
 			}
 		default:
+			reason = "unsupported_mode"
 			s.logger.Error("unsupported router auth mode", zap.String("prefix", prefix), zap.String("mode", string(authCfg.Mode)))
 			c.Header("WWW-Authenticate", staticBearerChallenge())
 		}
+		ip, country, source, ua := requestAuditMeta(c.Request)
+		result := "failure"
+		event := "auth.failure"
+		if valid {
+			result = "success"
+			event = "auth.success"
+			reason = ""
+		}
+		s.audit.write(auditEvent{TS: time.Now().UTC(), Event: event, Result: result, Reason: reason, TokenID: tokenID, Prefix: canonicalPrefix, Method: c.Request.Method, Path: path, IP: ip, Country: country, UserAgent: ua, Source: source})
 		if !valid {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"error":             "invalid_token",
-				"error_description": "Missing or invalid access token",
-			})
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_token", "error_description": "Missing or invalid access token"})
 			return
 		}
 	}

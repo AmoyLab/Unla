@@ -8,6 +8,7 @@ import { ConfigVersionsPage } from './pages/gateway/config-versions';
 import { GatewayManager } from './pages/gateway/gateway-manager';
 import { TenantManagement } from './pages/users/tenant-management';
 import { UserManagement } from './pages/users/user-management';
+import { AuditPage } from './pages/audit/audit';
 
 // Initialize theme on app startup
 function ThemeInitializer() {
@@ -48,6 +49,7 @@ function MainLayout() {
         <Route path="/config-versions" element={<PrivateRoute><ConfigVersionsPage /></PrivateRoute>} />
         <Route path="/users" element={<PrivateRoute><UserManagement /></PrivateRoute>} />
         <Route path="/tenants" element={<TenantManagement />} />
+        <Route path="/audit" element={<PrivateRoute><AuditPage /></PrivateRoute>} />
       </Routes>
     </Layout>
   );

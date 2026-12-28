@@ -910,6 +910,26 @@ func (h *MCP) HandleSetActiveVersion(c *gin.Context) {
 }
 
 // HandleGetConfigNames handles the request to get all configuration names
+func (h *MCP) HandleAuditLogs(c *gin.Context) {
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
+	if limit < 1 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+	if offset < 0 {
+		offset = 0
+	}
+	logs, total, err := h.db.ListAuditLogs(c.Request.Context(), limit, offset, c.Query("event"), c.Query("result"), c.Query("token_id"), c.Query("ip"), c.Query("prefix"))
+	if err != nil {
+		i18n.RespondWithError(c, i18n.ErrInternalServer.WithParam("Reason", err.Error()))
+		return
+	}
+	i18n.Success(i18n.SuccessMCPServerList).With("data", gin.H{"items": logs, "total": total, "limit": limit, "offset": offset}).Send(c)
+}
+
 func (h *MCP) HandleGetConfigNames(c *gin.Context) {
 	includeDeleted := c.Query("includeDeleted") == "true"
 	tenant := c.Query("tenant")
