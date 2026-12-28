@@ -287,7 +287,7 @@ func (s *Server) handleRoot(c *gin.Context) {
 			if !ok {
 				reason = "missing_token"
 			} else {
-				_, valid = validateStaticBearerToken(c.Request, authCfg, canonicalPrefix, time.Now())
+				tokenID, valid = validateStaticBearerToken(c.Request, authCfg, canonicalPrefix, time.Now())
 				if !valid {
 					reason = "unknown_token"
 					tokenID = tokenFingerprint(token)
