@@ -2,11 +2,15 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/amoylab/unla/internal/auth"
+	"github.com/amoylab/unla/internal/common/cnst"
 	"github.com/amoylab/unla/internal/common/config"
 	"github.com/amoylab/unla/internal/common/errorx"
 	"github.com/gin-gonic/gin"
@@ -15,12 +19,14 @@ import (
 )
 
 type mockAuthService struct {
-	serverMetadata func(r *http.Request) map[string]interface{}
-	authorize      func(ctx context.Context, r *http.Request) (*auth.AuthorizationResponse, error)
-	token          func(ctx context.Context, r *http.Request) (*auth.TokenResponse, error)
-	register       func(ctx context.Context, r *http.Request) (*auth.ClientRegistrationResponse, error)
-	revoke         func(ctx context.Context, r *http.Request) error
-	validateToken  func(ctx context.Context, token string) error
+	serverMetadata      func(r *http.Request) map[string]interface{}
+	authorize           func(ctx context.Context, r *http.Request) (*auth.AuthorizationResponse, error)
+	token               func(ctx context.Context, r *http.Request) (*auth.TokenResponse, error)
+	register            func(ctx context.Context, r *http.Request) (*auth.ClientRegistrationResponse, error)
+	revoke              func(ctx context.Context, r *http.Request) error
+	validateToken       func(ctx context.Context, token string) error
+	githubGateActive    bool
+	githubAllowedLogins []string
 }
 
 func (m *mockAuthService) ServerMetadata(r *http.Request) map[string]interface{} {
@@ -28,6 +34,10 @@ func (m *mockAuthService) ServerMetadata(r *http.Request) map[string]interface{}
 		return m.serverMetadata(r)
 	}
 	return map[string]interface{}{"issuer": "test"}
+}
+
+func (m *mockAuthService) IsPublicClient(ctx context.Context, clientID string) (bool, error) {
+	return false, nil
 }
 
 func (m *mockAuthService) Authorize(ctx context.Context, r *http.Request) (*auth.AuthorizationResponse, error) {
@@ -58,7 +68,7 @@ func (m *mockAuthService) Revoke(ctx context.Context, r *http.Request) error {
 	return nil
 }
 
-func (m *mockAuthService) ValidateToken(ctx context.Context, token string) error {
+func (m *mockAuthService) ValidateToken(ctx context.Context, token string, _ ...string) error {
 	if m.validateToken != nil {
 		return m.validateToken(ctx, token)
 	}
@@ -91,6 +101,14 @@ func (m *mockAuthService) IsGoogleOAuthEnabled() bool {
 
 func (m *mockAuthService) IsGitHubOAuthEnabled() bool {
 	return false
+}
+
+func (m *mockAuthService) IsGitHubGateActive() bool {
+	return m.githubGateActive
+}
+
+func (m *mockAuthService) GetGitHubAllowedLogins() []string {
+	return m.githubAllowedLogins
 }
 
 func TestServer_handleOAuthServerMetadata(t *testing.T) {
@@ -282,6 +300,37 @@ func TestServer_isValidAccessToken(t *testing.T) {
 		result := server.isValidAccessToken(req)
 		assert.False(t, result)
 	})
+}
+
+func TestValidateStaticBearerToken(t *testing.T) {
+	plain := "unla_test-token"
+	sum := sha256.Sum256([]byte(plain))
+	hash := "sha256:" + hex.EncodeToString(sum[:])
+	now := time.Now()
+	cfg := &config.Auth{Mode: cnst.AuthModeBearer, Tokens: []config.BearerToken{{ID: "tok_1", Prefix: "/api", TokenHash: hash, CreatedAt: now.Add(-time.Hour)}}}
+	for _, tc := range []struct {
+		name, header, prefix string
+		want                 bool
+	}{
+		{"valid", "Bearer " + plain, "/api", true},
+		{"case insensitive scheme", "bearer " + plain, "/api", true},
+		{"wrong prefix", "Bearer " + plain, "/other", false},
+		{"wrong token", "Bearer nope", "/api", false},
+		{"missing", "", "/api", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/api/mcp", nil)
+			r.Header.Set("Authorization", tc.header)
+			_, got := validateStaticBearerToken(r, cfg, tc.prefix, now)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+	expires := now.Add(-time.Minute)
+	cfg.Tokens[0].ExpiresAt = &expires
+	r := httptest.NewRequest(http.MethodGet, "/api/mcp", nil)
+	r.Header.Set("Authorization", "Bearer "+plain)
+	_, ok := validateStaticBearerToken(r, cfg, "/api", now)
+	assert.False(t, ok)
 }
 
 func TestServer_sendOAuthError(t *testing.T) {

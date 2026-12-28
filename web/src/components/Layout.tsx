@@ -99,6 +99,12 @@ export function Layout({ children }: LayoutProps) {
           label: t('nav.tenants'),
           icon: 'lucide:building',
           path: '/tenants',
+        },
+        {
+          key: 'audit',
+          label: '审计日志',
+          icon: 'lucide:shield-alert',
+          path: '/audit',
         }
       ]
     }] : []),

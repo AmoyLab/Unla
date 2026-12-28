@@ -48,7 +48,17 @@ type CORSConfig struct {
 }
 
 type Auth struct {
-	Mode string `json:"mode"`
+	Mode   string        `json:"mode"`
+	Tokens []BearerToken `json:"tokens,omitempty"`
+}
+
+type BearerToken struct {
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Prefix    string     `json:"prefix"`
+	TokenHash string     `json:"tokenHash"`
+	CreatedAt time.Time  `json:"createdAt"`
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 }
 
 type ServerConfig struct {
@@ -302,9 +312,17 @@ func FromAuthConfig(cfg *config.Auth) *Auth {
 	if cfg == nil {
 		return nil
 	}
-	return &Auth{
-		Mode: string(cfg.Mode),
+	result := &Auth{Mode: string(cfg.Mode)}
+	if cfg.Tokens != nil {
+		result.Tokens = make([]BearerToken, len(cfg.Tokens))
+		for i, token := range cfg.Tokens {
+			result.Tokens[i] = BearerToken{
+				ID: token.ID, Name: token.Name, Prefix: token.Prefix,
+				TokenHash: token.TokenHash, CreatedAt: token.CreatedAt, ExpiresAt: token.ExpiresAt,
+			}
+		}
 	}
+	return result
 }
 
 // FromPromptConfigs converts a slice of config.PromptConfig to dto.PromptConfig

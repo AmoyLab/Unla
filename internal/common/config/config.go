@@ -122,7 +122,11 @@ type (
 	}
 	OAuth2StorageConfig struct {
 		Type  string            `yaml:"type"`
+		File  OAuth2FileConfig  `yaml:"file"`
 		Redis OAuth2RedisConfig `yaml:"redis"`
+	}
+	OAuth2FileConfig struct {
+		Path string `yaml:"path"`
 	}
 	OAuth2RedisConfig struct {
 		ClusterType      string `yaml:"cluster_type"` // "single", "cluster" or "sentinel"
@@ -147,6 +151,9 @@ type (
 		ClientID     string `yaml:"client_id"`
 		ClientSecret string `yaml:"client_secret"`
 		RedirectURI  string `yaml:"redirect_uri"`
+		// AllowedLogins restricts which GitHub accounts may approve gateway
+		// authorizations. Only meaningful for the MCP gateway process.
+		AllowedLogins StringList `yaml:"allowed_logins"`
 	}
 )
 

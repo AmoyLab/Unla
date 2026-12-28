@@ -1,0 +1,12 @@
+import {useEffect, useState} from 'react';
+import api from '@/services/api';
+
+type AuditLog={id:number;ts:string;event:string;result:string;reason?:string;tokenId?:string;prefix?:string;ip?:string;country?:string;userAgent?:string;source?:string;detail?:string};
+export function AuditPage(){
+ const [logs,setLogs]=useState<AuditLog[]>([]); const [loading,setLoading]=useState(true); const [event,setEvent]=useState(''); const [result,setResult]=useState(''); const [ip,setIp]=useState('');
+ const load=async()=>{setLoading(true);try{const r=await api.get('/mcp/audit',{params:{limit:100,event,result,ip}});setLogs(r.data?.data?.items||[])}finally{setLoading(false)}};
+ useEffect(()=>{load()},[event,result,ip]);
+ return <div className="p-6 space-y-4"><div><h1 className="text-2xl font-semibold">审计日志</h1><p className="text-small text-default-500">认证成功、失败尝试及 Token 生命周期事件。不会显示 Token 明文。</p></div>
+ <div className="flex flex-wrap gap-3"><select className="border rounded px-3 py-2" value={event} onChange={e=>setEvent(e.target.value)}><option value="">全部事件</option><option>auth.success</option><option>auth.failure</option><option>token.create</option><option>token.revoke</option></select><select className="border rounded px-3 py-2" value={result} onChange={e=>setResult(e.target.value)}><option value="">全部结果</option><option value="success">成功</option><option value="failure">失败</option></select><input className="border rounded px-3 py-2" placeholder="IP" value={ip} onChange={e=>setIp(e.target.value)}/><button className="border rounded px-3 py-2" onClick={load}>刷新</button></div>
+ <div className="overflow-auto"><table className="min-w-full text-sm"><thead><tr>{['时间','事件','结果','原因','Token / Actor','Prefix','IP','来源'].map(x=><th className="text-left p-2 border-b" key={x}>{x}</th>)}</tr></thead><tbody>{loading?<tr><td colSpan={8} className="p-4">加载中...</td></tr>:logs.map(x=><tr key={x.id} className="border-b"><td className="p-2 whitespace-nowrap">{new Date(x.ts).toLocaleString()}</td><td className="p-2">{x.event}</td><td className={`p-2 ${x.result==='success'?'text-green-600':'text-red-600'}`}>{x.result}</td><td className="p-2">{x.reason||'—'}</td><td className="p-2">{x.tokenId||'—'}</td><td className="p-2 font-mono">{x.prefix||'—'}</td><td className="p-2">{x.ip||'—'} {x.country&&`(${x.country})`}</td><td className="p-2">{x.source||'—'}</td></tr>)}</tbody></table></div></div>
+}

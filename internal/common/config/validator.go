@@ -2,7 +2,10 @@ package config
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
+
+	"github.com/amoylab/unla/internal/common/cnst"
 )
 
 // Location represents a configuration location
@@ -26,6 +29,62 @@ func (e *ValidationError) Error() string {
 		sb.WriteString("\n")
 	}
 	return sb.String()
+}
+
+var bearerTokenHashPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+func CanonicalPrefix(prefix string) string {
+	if prefix == "" || prefix == "/" {
+		return "/"
+	}
+	prefix = "/" + strings.TrimPrefix(prefix, "/")
+	return strings.TrimSuffix(prefix, "/")
+}
+
+func validateRouterAuth(cfg *MCPConfig, router RouterConfig) []*ValidationError {
+	var errors []*ValidationError
+	if router.Auth == nil {
+		return errors
+	}
+	prefix := CanonicalPrefix(router.Prefix)
+	if router.Auth.Mode != cnst.AuthModeOAuth2 && router.Auth.Mode != cnst.AuthModeBearer {
+		errors = append(errors, &ValidationError{Message: fmt.Sprintf("router %q has unsupported auth mode %q", router.Prefix, router.Auth.Mode), Locations: []Location{{File: cfg.Name}}})
+		return errors
+	}
+	if router.Auth.Mode == cnst.AuthModeOAuth2 {
+		if len(router.Auth.Tokens) > 0 {
+			errors = append(errors, &ValidationError{Message: fmt.Sprintf("router %q oauth2 auth cannot contain bearer tokens", router.Prefix), Locations: []Location{{File: cfg.Name}}})
+		}
+		return errors
+	}
+	if len(router.Auth.Tokens) == 0 {
+		errors = append(errors, &ValidationError{Message: fmt.Sprintf("router %q bearer auth requires at least one token", router.Prefix), Locations: []Location{{File: cfg.Name}}})
+	}
+	seenHashes := make(map[string]bool)
+	seenIDs := make(map[string]bool)
+	for _, token := range router.Auth.Tokens {
+		if token.ID == "" || seenIDs[token.ID] {
+			errors = append(errors, &ValidationError{Message: fmt.Sprintf("router %q has duplicate or empty bearer token id", router.Prefix), Locations: []Location{{File: cfg.Name}}})
+		}
+		seenIDs[token.ID] = true
+		if strings.TrimSpace(token.Name) == "" {
+			errors = append(errors, &ValidationError{Message: fmt.Sprintf("router %q bearer token name cannot be empty", router.Prefix), Locations: []Location{{File: cfg.Name}}})
+		}
+		if token.Prefix != prefix {
+			errors = append(errors, &ValidationError{Message: fmt.Sprintf("router %q bearer token prefix must equal %q", router.Prefix, prefix), Locations: []Location{{File: cfg.Name}}})
+		}
+		if !bearerTokenHashPattern.MatchString(token.TokenHash) {
+			errors = append(errors, &ValidationError{Message: fmt.Sprintf("router %q bearer token %q has invalid sha256 hash", router.Prefix, token.ID), Locations: []Location{{File: cfg.Name}}})
+		}
+		if seenHashes[token.TokenHash] {
+			errors = append(errors, &ValidationError{Message: fmt.Sprintf("router %q contains duplicate bearer token hash", router.Prefix), Locations: []Location{{File: cfg.Name}}})
+		}
+		seenHashes[token.TokenHash] = true
+		if token.ExpiresAt != nil && !token.ExpiresAt.After(token.CreatedAt) {
+			errors = append(errors, &ValidationError{Message: fmt.Sprintf("router %q bearer token %q expiresAt must be later than createdAt", router.Prefix, token.ID), Locations: []Location{{File: cfg.Name}}})
+		}
+	}
+	return errors
 }
 
 // validateSingleConfig validates a single MCP configuration and returns validation errors
@@ -91,6 +150,10 @@ func validateSingleConfig(cfg *MCPConfig) []*ValidationError {
 				}},
 			})
 		}
+	}
+
+	for _, router := range cfg.Routers {
+		errors = append(errors, validateRouterAuth(cfg, router)...)
 	}
 
 	// Check if all referenced tools exist in servers

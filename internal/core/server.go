@@ -72,6 +72,14 @@ type (
 		toolAccess         config.ToolAccessConfig
 		internalNetACL     internalNetworkAllowlist
 		internalNetEnabled bool
+
+		githubAuthorizations githubAuthorizationStore
+		// Serialize approval confirmation so the flow is consumed only after
+		// all authorization validation has succeeded, without a double-spend
+		// race between concurrent browser submissions.
+		githubConfirmMu sync.Mutex
+		audit           *auditWriter
+
 		// Pre-parsed header lists for efficient lookup
 		ignoreHeaders   []string
 		allowHeaders    []string
@@ -108,13 +116,14 @@ func NewServer(logger *zap.Logger, port int, store storage.Store, sessionStore s
 	s := &Server{
 		logger:          logger,
 		port:            port,
-		router:          gin.Default(),
+		router:          gin.New(),
 		state:           state.NewState(),
 		store:           store,
 		sessions:        sessionStore,
 		shutdownCh:      make(chan struct{}),
 		toolRespHandler: CreateResponseHandlerChain(),
 		auth:            a,
+		audit:           newAuditWriter(),
 	}
 
 	// Apply options
@@ -124,10 +133,12 @@ func NewServer(logger *zap.Logger, port int, store storage.Store, sessionStore s
 		}
 	}
 
+	s.router.Use(gin.LoggerWithConfig(gin.LoggerConfig{
+		SkipPaths: []string{auth.GitHubGatewayCallbackPath, githubConfirmPath},
+	}))
+
 	// Load HTML templates
 	s.router.LoadHTMLGlob("assets/templates/*")
-	// Serve static files
-	s.router.Static("/static", "assets/static")
 
 	// Register OTel middleware BEFORE logger middleware
 	// so that trace context is available when logger middleware runs
@@ -137,6 +148,7 @@ func NewServer(logger *zap.Logger, port int, store storage.Store, sessionStore s
 
 	s.router.Use(s.loggerMiddleware())
 	s.router.Use(s.recoveryMiddleware())
+	s.router.Static("/static", "assets/static")
 	return s, nil
 }
 
@@ -196,9 +208,13 @@ func (s *Server) RegisterRoutes(ctx context.Context) error {
 
 		// Register OAuth routes
 		oauthGroup.GET("/.well-known/oauth-authorization-server", s.handleOAuthServerMetadata)
-		// oauthGroup.GET("/.well-known/oauth-protected-resource", s.handleOAuthServerMetadata)
+		// RFC 9728 protected resource metadata discovery (bare + path-suffix forms)
+		oauthGroup.GET("/.well-known/oauth-protected-resource", s.handleOAuthProtectedResourceMetadata)
+		oauthGroup.GET("/.well-known/oauth-protected-resource/*rest", s.handleOAuthProtectedResourceMetadata)
 		oauthGroup.GET("/authorize", s.handleOAuthAuthorize)
 		oauthGroup.POST("/authorize", s.handleOAuthAuthorize)
+		oauthGroup.GET(auth.GitHubGatewayCallbackPath, s.handleGitHubAuthorizeCallback)
+		oauthGroup.POST(githubConfirmPath, s.handleGitHubAuthorizeConfirm)
 		oauthGroup.POST("/token", s.handleOAuthToken)
 		oauthGroup.POST("/register", s.handleOAuthRegister)
 		oauthGroup.POST("/revoke", s.handleOAuthRevoke)
@@ -246,16 +262,56 @@ func (s *Server) handleRoot(c *gin.Context) {
 		zap.String("endpoint", endpoint),
 		zap.String("remote_addr", c.Request.RemoteAddr))
 
-	// Check auth configuration
-	auth := s.state.GetAuth(prefix)
-	if auth != nil && auth.Mode == cnst.AuthModeOAuth2 {
-		// Validate access token
-		if !s.isValidAccessToken(c.Request) {
-			c.Header("WWW-Authenticate", `Bearer realm="OAuth", error="invalid_token", error_description="Missing or invalid access token"`)
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"error":             "invalid_token",
-				"error_description": "Missing or invalid access token",
-			})
+	// Check auth configuration. Unknown modes fail closed rather than silently disabling auth.
+	canonicalPrefix := s.state.ResolvePrefix(prefix)
+	authCfg := s.state.GetAuth(prefix)
+	if authCfg != nil {
+		valid := false
+		reason := ""
+		tokenID := ""
+		switch authCfg.Mode {
+		case cnst.AuthModeOAuth2:
+			token, ok := bearerTokenFromRequest(c.Request)
+			valid = ok && s.isValidAccessToken(c.Request, prefix)
+			if !ok {
+				reason = "missing_token"
+			} else if !valid {
+				reason = "oauth_invalid"
+				tokenID = tokenFingerprint(token)
+			}
+			if !valid {
+				c.Header("WWW-Authenticate", bearerChallenge(requestBaseURL(c.Request)+"/.well-known/oauth-protected-resource"+path))
+			}
+		case cnst.AuthModeBearer:
+			token, ok := bearerTokenFromRequest(c.Request)
+			if !ok {
+				reason = "missing_token"
+			} else {
+				tokenID, valid = validateStaticBearerToken(c.Request, authCfg, canonicalPrefix, time.Now())
+				if !valid {
+					reason = "unknown_token"
+					tokenID = tokenFingerprint(token)
+				}
+			}
+			if !valid {
+				c.Header("WWW-Authenticate", staticBearerChallenge())
+			}
+		default:
+			reason = "unsupported_mode"
+			s.logger.Error("unsupported router auth mode", zap.String("prefix", prefix), zap.String("mode", string(authCfg.Mode)))
+			c.Header("WWW-Authenticate", staticBearerChallenge())
+		}
+		ip, country, source, ua := requestAuditMeta(c.Request)
+		result := "failure"
+		event := "auth.failure"
+		if valid {
+			result = "success"
+			event = "auth.success"
+			reason = ""
+		}
+		s.audit.write(auditEvent{TS: time.Now().UTC(), Event: event, Result: result, Reason: reason, TokenID: tokenID, Prefix: canonicalPrefix, Method: c.Request.Method, Path: path, IP: ip, Country: country, UserAgent: ua, Source: source})
+		if !valid {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_token", "error_description": "Missing or invalid access token"})
 			return
 		}
 	}

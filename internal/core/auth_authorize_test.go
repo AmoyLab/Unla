@@ -19,18 +19,22 @@ import (
 // fakeAuth implements inta.Auth for focused handler tests.
 type fakeAuth struct{ inta.OAuth2 }
 
-func (f *fakeAuth) IsOAuth2Enabled() bool              { return true }
-func (f *fakeAuth) GetOAuth2CORS() *config.CORSConfig  { return nil }
-func (f *fakeAuth) GetGoogleOAuth() inta.ExternalOAuth { return nil }
-func (f *fakeAuth) GetGitHubOAuth() inta.ExternalOAuth { return nil }
-func (f *fakeAuth) IsGoogleOAuthEnabled() bool         { return false }
-func (f *fakeAuth) IsGitHubOAuthEnabled() bool         { return false }
+func (f *fakeAuth) IsOAuth2Enabled() bool                                { return true }
+func (f *fakeAuth) GetOAuth2CORS() *config.CORSConfig                    { return nil }
+func (f *fakeAuth) GetGoogleOAuth() inta.ExternalOAuth                   { return nil }
+func (f *fakeAuth) GetGitHubOAuth() inta.ExternalOAuth                   { return nil }
+func (f *fakeAuth) IsGoogleOAuthEnabled() bool                           { return false }
+func (f *fakeAuth) IsGitHubOAuthEnabled() bool                           { return false }
+func (f *fakeAuth) IsGitHubGateActive() bool                             { return false }
+func (f *fakeAuth) GetGitHubAllowedLogins() []string                     { return nil }
+func (f *fakeAuth) IsPublicClient(context.Context, string) (bool, error) { return false, nil }
 
 type fakeOAuth2 struct{}
 
 func (fakeOAuth2) ServerMetadata(r *http.Request) map[string]interface{} {
 	return map[string]any{"ok": true}
 }
+func (fakeOAuth2) IsPublicClient(context.Context, string) (bool, error) { return false, nil }
 func (fakeOAuth2) Authorize(_ context.Context, _ *http.Request) (*inta.AuthorizationResponse, error) {
 	return &inta.AuthorizationResponse{Code: "abc", State: "s1"}, nil
 }
@@ -40,8 +44,8 @@ func (fakeOAuth2) Token(_ context.Context, _ *http.Request) (*inta.TokenResponse
 func (fakeOAuth2) Register(_ context.Context, _ *http.Request) (*inta.ClientRegistrationResponse, error) {
 	return &inta.ClientRegistrationResponse{ClientID: "id"}, nil
 }
-func (fakeOAuth2) Revoke(_ context.Context, _ *http.Request) error { return nil }
-func (fakeOAuth2) ValidateToken(_ context.Context, _ string) error { return nil }
+func (fakeOAuth2) Revoke(_ context.Context, _ *http.Request) error              { return nil }
+func (fakeOAuth2) ValidateToken(_ context.Context, _ string, _ ...string) error { return nil }
 
 func TestHandleOAuthAuthorize_GET_RendersPage(t *testing.T) {
 	// Ensure template exists for rendering

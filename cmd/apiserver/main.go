@@ -230,6 +230,7 @@ func initRouter(ctx context.Context, db database.Database, store storage.Store, 
 		mcpGroup := protected.Group("/mcp")
 		{
 			mcpGroup.GET("/configs/names", mcpHandler.HandleGetConfigNames)
+			mcpGroup.GET("/audit", mcpHandler.HandleAuditLogs)
 			mcpGroup.GET("/configs/versions", mcpHandler.HandleGetConfigVersions)
 			mcpGroup.POST("/configs/:tenant/:name/versions/:version/active", mcpHandler.HandleSetActiveVersion)
 

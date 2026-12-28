@@ -116,8 +116,23 @@ func (s *State) GetRawConfigs() []*config.MCPConfig {
 	return s.rawConfigs
 }
 
+// ResolvePrefix maps a request prefix to the router's canonical prefix. It also
+// accepts an explicitly configured SSE prefix while keeping auth bound to the
+// canonical router prefix.
+func (s *State) ResolvePrefix(prefix string) string {
+	if _, ok := s.runtime[uriPrefix(prefix)]; ok {
+		return prefix
+	}
+	for key, runtime := range s.runtime {
+		if runtime.router != nil && runtime.router.SSEPrefix != "" && runtime.router.SSEPrefix == prefix {
+			return string(key)
+		}
+	}
+	return prefix
+}
+
 func (s *State) GetAuth(prefix string) *config.Auth {
-	runtime, ok := s.runtime[uriPrefix(prefix)]
+	runtime, ok := s.runtime[uriPrefix(s.ResolvePrefix(prefix))]
 	if !ok || runtime.router == nil {
 		return nil
 	}

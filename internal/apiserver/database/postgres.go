@@ -28,7 +28,7 @@ func NewPostgres(cfg *config.DatabaseConfig) (Database, error) {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
-	if err := gormDB.AutoMigrate(&User{}, &Tenant{}, &UserTenant{}); err != nil {
+	if err := gormDB.AutoMigrate(&User{}, &Tenant{}, &UserTenant{}, &AuditLog{}); err != nil {
 		return nil, fmt.Errorf("failed to migrate database: %w", err)
 	}
 
@@ -132,6 +132,38 @@ func (db *Postgres) ListTenants(ctx context.Context) ([]*Tenant, error) {
 		Order("created_at desc").
 		Find(&tenants).Error
 	return tenants, err
+}
+
+func (db *Postgres) CreateAuditLog(ctx context.Context, log *AuditLog) error {
+	return db.db.WithContext(ctx).Create(log).Error
+}
+func (db *Postgres) ListAuditLogs(ctx context.Context, limit, offset int, event, result, tokenID, ip, prefix string) ([]*AuditLog, int64, error) {
+	q := db.db.WithContext(ctx).Model(&AuditLog{})
+	if event != "" {
+		q = q.Where("event = ?", event)
+	}
+	if result != "" {
+		q = q.Where("result = ?", result)
+	}
+	if tokenID != "" {
+		q = q.Where("token_id = ?", tokenID)
+	}
+	if ip != "" {
+		q = q.Where("ip = ?", ip)
+	}
+	if prefix != "" {
+		q = q.Where("prefix = ?", prefix)
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var logs []*AuditLog
+	err := q.Order("ts desc, id desc").Limit(limit).Offset(offset).Find(&logs).Error
+	return logs, total, err
+}
+func (db *Postgres) CleanupAuditLogs(ctx context.Context, before time.Time) error {
+	return db.db.WithContext(ctx).Where("ts < ?", before).Delete(&AuditLog{}).Error
 }
 
 // Transaction implements Database.Transaction

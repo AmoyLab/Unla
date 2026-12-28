@@ -14,6 +14,12 @@ func NewStore(logger *zap.Logger, cfg *config.OAuth2StorageConfig) (Store, error
 	switch cfg.Type {
 	case "memory":
 		return NewMemoryStorage(), nil
+	case "file":
+		path := cfg.File.Path
+		if path == "" {
+			return nil, fmt.Errorf("file auth storage requires file.path to be set")
+		}
+		return NewFileStorage(path)
 	case "redis":
 		return NewRedisStorage(cfg.Redis.ClusterType, cfg.Redis.Addr, cfg.Redis.MasterName, cfg.Redis.Username, cfg.Redis.Password, cfg.Redis.SentinelUsername, cfg.Redis.SentinelPassword, cfg.Redis.DB)
 	default:

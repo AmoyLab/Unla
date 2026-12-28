@@ -208,6 +208,11 @@
           </div>
         </div>
         
+        {{ if .githubLogin }}
+        <p>Signed in as <strong>{{ .githubLogin }}</strong>. Approve access only if you recognize this client and its redirect URI.</p>
+        <form method="post" action="/authorize/github/confirm">
+          <input type="hidden" name="state" value="{{ .state }}">
+        {{ else }}
         <p>This MCP Client is requesting to be authorized on MCP Gateway. If you approve, you will be redirected to complete authentication.</p>
         
         <form method="post" action="/authorize">
@@ -216,6 +221,7 @@
           <input type="hidden" name="redirect_uri" value="{{ .redirectURI }}">
           <input type="hidden" name="response_type" value="code">
           <input type="hidden" name="scope" value="">
+        {{ end }}
           
           <div class="actions">
             <button type="button" class="button button-secondary" onclick="window.history.back()">Cancel</button>

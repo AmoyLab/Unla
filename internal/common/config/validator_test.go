@@ -74,6 +74,31 @@ func TestFormatAndValidateConfigs_DuplicatePrefixes(t *testing.T) {
 	}
 }
 
+func TestBearerAuthValidation(t *testing.T) {
+	created := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	expires := created.Add(time.Hour)
+	validHash := "sha256:" + strings.Repeat("a", 64)
+	base := func(auth *Auth) *MCPConfig {
+		return &MCPConfig{Name: "cfg", Servers: []ServerConfig{{Name: "s"}}, Routers: []RouterConfig{{Server: "s", Prefix: "/api/", Auth: auth}}}
+	}
+	valid := &Auth{Mode: "bearer", Tokens: []BearerToken{{ID: "tok_1", Name: "client", Prefix: "/api", TokenHash: validHash, CreatedAt: created, ExpiresAt: &expires}}}
+	assert.NoError(t, ValidateMCPConfig(base(valid)))
+
+	cases := []struct {
+		name, want string
+		auth       *Auth
+	}{
+		{"empty", "requires at least one token", &Auth{Mode: "bearer"}},
+		{"unknown mode", "unsupported auth mode", &Auth{Mode: "apikey"}},
+		{"bad hash", "invalid sha256 hash", &Auth{Mode: "bearer", Tokens: []BearerToken{{ID: "a", Name: "a", Prefix: "/api", TokenHash: "bad", CreatedAt: created}}}},
+		{"prefix mismatch", "prefix must equal", &Auth{Mode: "bearer", Tokens: []BearerToken{{ID: "a", Name: "a", Prefix: "/other", TokenHash: validHash, CreatedAt: created}}}},
+		{"oauth residual", "cannot contain bearer tokens", &Auth{Mode: "oauth2", Tokens: valid.Tokens}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { assert.Contains(t, ValidateMCPConfig(base(tc.auth)).Error(), tc.want) })
+	}
+}
+
 func TestMergeConfigs_UpdateAppendDelete(t *testing.T) {
 	existing := []*MCPConfig{{Tenant: "t", Name: "n1"}, {Tenant: "t", Name: "n2"}}
 	// Update n1

@@ -2,13 +2,18 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"go.uber.org/zap"
 
 	"github.com/amoylab/unla/internal/common/config"
 	"github.com/amoylab/unla/internal/common/errorx"
 )
+
+const GitHubGatewayCallbackPath = "/authorize/github/callback"
 
 // Auth defines the authentication oauth interface
 type Auth interface {
@@ -19,11 +24,21 @@ type Auth interface {
 	GetGitHubOAuth() ExternalOAuth
 	IsGoogleOAuthEnabled() bool
 	IsGitHubOAuthEnabled() bool
+	// IsGitHubGateActive reports whether GitHub login is required to approve
+	// gateway authorizations (GitHub OAuth configured with allowed logins).
+	IsGitHubGateActive() bool
+	// GetGitHubAllowedLogins returns the GitHub accounts allowed to approve
+	// gateway authorizations.
+	GetGitHubAllowedLogins() []string
 }
 
 type OAuth2 interface {
 	// ServerMetadata returns the server metadata
 	ServerMetadata(r *http.Request) map[string]interface{}
+
+	// IsPublicClient reports whether a registered client uses token endpoint
+	// authentication method "none".
+	IsPublicClient(ctx context.Context, clientID string) (bool, error)
 
 	// Authorize handles the authorization request
 	Authorize(ctx context.Context, r *http.Request) (*AuthorizationResponse, error)
@@ -38,7 +53,7 @@ type OAuth2 interface {
 	Revoke(ctx context.Context, r *http.Request) error
 
 	// ValidateToken validates an access token
-	ValidateToken(ctx context.Context, token string) error
+	ValidateToken(ctx context.Context, token string, expectedPrefix ...string) error
 }
 
 // AuthorizationResponse represents the response from the authorization endpoint
@@ -91,6 +106,15 @@ func NewAuth(logger *zap.Logger, cfg config.AuthConfig) (Auth, error) {
 	}
 	if cfg.GitHub != nil {
 		a.githubOAuth = NewGitHubOAuth(logger, *cfg.GitHub)
+		if a.IsGitHubGateActive() {
+			callback, err := url.Parse(cfg.GitHub.RedirectURI)
+			if err != nil || callback.Hostname() == "" || callback.User != nil ||
+				(callback.Scheme != "https" && callback.Scheme != "http") ||
+				callback.Path != GitHubGatewayCallbackPath || callback.RawQuery != "" ||
+				callback.ForceQuery || callback.Fragment != "" {
+				return nil, fmt.Errorf("gateway GitHub redirect_uri must be an absolute HTTP(S) URL at %s", GitHubGatewayCallbackPath)
+			}
+		}
 	}
 	return a, nil
 }
@@ -106,12 +130,12 @@ func (a *auth) GetOAuth2CORS() *config.CORSConfig {
 }
 
 // ValidateToken validates an access token
-func (a *auth) ValidateToken(ctx context.Context, token string) error {
+func (a *auth) ValidateToken(ctx context.Context, token string, expectedPrefix ...string) error {
 	if a.OAuth2 == nil {
 		return errorx.ErrOAuth2NotEnabled
 	}
 
-	return a.OAuth2.ValidateToken(ctx, token)
+	return a.OAuth2.ValidateToken(ctx, token, expectedPrefix...)
 }
 
 // GetGoogleOAuth returns the Google OAuth provider
@@ -122,6 +146,25 @@ func (a *auth) GetGoogleOAuth() ExternalOAuth {
 // GetGitHubOAuth returns the GitHub OAuth provider
 func (a *auth) GetGitHubOAuth() ExternalOAuth {
 	return a.githubOAuth
+}
+
+// IsGitHubGateActive returns true when the GitHub approval gate is active:
+// GitHub OAuth is configured and at least one allowed login is set.
+func (a *auth) IsGitHubGateActive() bool {
+	return a.IsOAuth2Enabled() && a.IsGitHubOAuthEnabled() &&
+		strings.TrimSpace(a.cfg.GitHub.ClientID) != "" &&
+		strings.TrimSpace(a.cfg.GitHub.ClientSecret) != "" &&
+		strings.TrimSpace(a.cfg.GitHub.RedirectURI) != "" &&
+		len(a.cfg.GitHub.AllowedLogins) > 0
+}
+
+// GetGitHubAllowedLogins returns the GitHub accounts allowed to approve
+// gateway authorizations.
+func (a *auth) GetGitHubAllowedLogins() []string {
+	if a.cfg.GitHub == nil {
+		return nil
+	}
+	return a.cfg.GitHub.AllowedLogins
 }
 
 // IsGoogleOAuthEnabled returns true if Google OAuth is enabled
