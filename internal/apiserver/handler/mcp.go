@@ -1,10 +1,13 @@
 package handler
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -922,12 +925,64 @@ func (h *MCP) HandleAuditLogs(c *gin.Context) {
 	if offset < 0 {
 		offset = 0
 	}
-	logs, total, err := h.db.ListAuditLogs(c.Request.Context(), limit, offset, c.Query("event"), c.Query("result"), c.Query("token_id"), c.Query("ip"), c.Query("prefix"))
+	event, result, tokenID, ip, prefix := c.Query("event"), c.Query("result"), c.Query("token_id"), c.Query("ip"), c.Query("prefix")
+	logs, total, err := h.db.ListAuditLogs(c.Request.Context(), limit, offset, event, result, tokenID, ip, prefix)
 	if err != nil {
 		i18n.RespondWithError(c, i18n.ErrInternalServer.WithParam("Reason", err.Error()))
 		return
 	}
+	fileLogs := readGatewayAuditJSONL(os.Getenv("AUDIT_LOG_PATH"), event, result, tokenID, ip, prefix)
+	logs = append(logs, fileLogs...)
+	sort.Slice(logs, func(i, j int) bool { return logs[i].TS.After(logs[j].TS) })
+	total += int64(len(fileLogs))
+	if offset < len(logs) {
+		end := offset + limit
+		if end > len(logs) {
+			end = len(logs)
+		}
+		logs = logs[offset:end]
+	} else {
+		logs = []*database.AuditLog{}
+	}
 	i18n.Success(i18n.SuccessMCPServerList).With("data", gin.H{"items": logs, "total": total, "limit": limit, "offset": offset}).Send(c)
+}
+
+func readGatewayAuditJSONL(path, event, result, tokenID, ip, prefix string) []*database.AuditLog {
+	if path == "" {
+		path = "/data/auth-audit.jsonl"
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []*database.AuditLog
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	for scanner.Scan() {
+		var x struct {
+			TS        time.Time `json:"ts"`
+			Event     string    `json:"event"`
+			Result    string    `json:"result"`
+			Reason    string    `json:"reason"`
+			TokenID   string    `json:"token_id"`
+			Prefix    string    `json:"prefix"`
+			Method    string    `json:"method"`
+			Path      string    `json:"path"`
+			IP        string    `json:"ip"`
+			Country   string    `json:"country"`
+			UserAgent string    `json:"user_agent"`
+			Source    string    `json:"source"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &x) != nil {
+			continue
+		}
+		if event != "" && x.Event != event || result != "" && x.Result != result || tokenID != "" && x.TokenID != tokenID || ip != "" && x.IP != ip || prefix != "" && x.Prefix != prefix {
+			continue
+		}
+		out = append(out, &database.AuditLog{TS: x.TS, Event: x.Event, Result: x.Result, Reason: x.Reason, TokenID: x.TokenID, Prefix: x.Prefix, Method: x.Method, Path: x.Path, IP: x.IP, Country: x.Country, UserAgent: x.UserAgent, Source: x.Source})
+	}
+	return out
 }
 
 func (h *MCP) HandleGetConfigNames(c *gin.Context) {
